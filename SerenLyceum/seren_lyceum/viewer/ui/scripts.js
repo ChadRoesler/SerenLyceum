@@ -17,6 +17,7 @@ const ADV = {
     lora_rank: ["How much new it can hold", "LoRA rank"], max_length: ["Longest example it reads", "max tokens"],
     batch_size: ["Examples at once", "batch size"], grad_accum: ["Steps added up per update", "gradient accumulation"],
     eval_fraction: ["Share held back to test with", "eval fraction"],
+    exam_temperature: ["How it answers the test (0: the same every time)", "exam temperature"],
 };
 
 function err(msg) { $("globalErr").innerHTML = msg ? `<div class="err">⚠ ${escapeHtml(msg)}</div>` : ""; }
@@ -456,7 +457,7 @@ function pick(group, value) {
 function fillAdvanced(values = {}) {
     const lvl = L.overview.effort[L.pick.effort || "normal"];
     const dflt = { epochs: lvl.epochs, learning_rate: lvl.learning_rate, lora_rank: lvl.lora_rank,
-                   max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05 };
+                   max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05, exam_temperature: 0.7 };
     const typed = {};
     document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) typed[i.dataset.adv] = i.value.trim(); });
     $("advGrid").innerHTML = Object.entries(dflt).map(([k, v]) => `<label><span>${ADV[k][0]} <em>${ADV[k][1]}</em></span>
@@ -649,7 +650,7 @@ async function importConfig(file) {
     const lvl = o.effort[L.pick.effort];
     const values = {};
     for (const k of Object.keys(ADV)) {
-        const dflt = k in lvl ? lvl[k] : { max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05 }[k];
+        const dflt = k in lvl ? lvl[k] : { max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05, exam_temperature: 0.7 }[k];
         if (adv[k] != null && adv[k] !== dflt) values[k] = adv[k];
     }
     // an older config said attention / load_4bit; today they are extras

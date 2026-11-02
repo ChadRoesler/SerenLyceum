@@ -370,6 +370,10 @@ def _samples(r: Run, trainer, eval_rows: list[dict]) -> None:
     # each is a generation, and a run should not spend an hour on its own
     # test). Only three were answered before 24 Oct 2026.
     todo = eval_rows[:int(r.params.get("samples", 24))]
+    # exam_temperature 0: the likeliest answer, the same every time (1 Nov 2026)
+    temp = float(r.params.get("exam_temperature", 0.7))
+    tokens = int(r.params.get("exam_tokens", 768))
+    how = {"do_sample": True, "temperature": temp, "top_p": 0.9} if temp > 0 else           {"do_sample": False, "temperature": None, "top_p": None, "top_k": None}
     for i, row in enumerate(todo):
         r.set(message=f"answering the questions it never saw: {i + 1} of {len(todo)}")
         msgs = row["messages"]
@@ -383,8 +387,7 @@ def _samples(r: Run, trainer, eval_rows: list[dict]) -> None:
                                       enable_thinking=False)
         enc = {k: v.to(model.device) for k, v in enc.items()}
         with torch.no_grad():
-            got = model.generate(**enc, max_new_tokens=768, do_sample=True, temperature=0.7, top_p=0.9,
-                                 pad_token_id=tok.pad_token_id)
+            got = model.generate(**enc, max_new_tokens=tokens, pad_token_id=tok.pad_token_id, **how)
         n = enc["input_ids"].shape[1]
         samples.append({"asked": _asked(row), "expected": _expected(row),
                         "got": tok.decode(got[0][n:], skip_special_tokens=True)})

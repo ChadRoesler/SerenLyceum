@@ -50,6 +50,13 @@ DEFAULTS = {"max_length": 4096, "batch_size": 2, "grad_accum": 8, "eval_fraction
             "attention": "sdpa", "load_4bit": False,
             # how many of the questions it never saw it answers at the end
             "samples": 24,
+            # how it answers them: at 0 it takes its likeliest word every
+            # time, so two runs' answers can be compared and the same run
+            # always says the same thing; above 0 it samples, the way it will
+            # talk in use. 768 tokens of answer at most (Wren, 1 Nov 2026: the
+            # consolidator rounds needed a greedy exam rerun by hand, since a
+            # sampled one cannot tell two adapters apart from its own noise)
+            "exam_temperature": 0.7, "exam_tokens": 768,
             # the extras switched on for this run, as definitions (seren_lyceum.extras)
             "extras": []}
 QUANTS = {

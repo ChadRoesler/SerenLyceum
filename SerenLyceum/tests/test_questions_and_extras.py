@@ -73,3 +73,13 @@ def test_your_own_extra_is_one_more(tmp_path):
     reg = Registry([{"id": "mine", "name": "Mine", "train": {"x": 1}}, {"name": "no id"}], tmp_path)
     assert "mine" in reg.items and reg.items["mine"].builtin is False and reg.problems
     assert reg.resolve(["mine"])[0]["train"] == {"x": 1}
+
+
+def test_exam_temperature_zero_is_a_greedy_exam():
+    """1 Nov 2026: a typed 0 must reach the trainer as 0.0 (greedy), and the
+    default stays a sampled exam so older runs' configs mean what they meant."""
+    from seren_lyceum.jobs import JobSpec
+    spec = JobSpec(name="t", base_model="m", dataset="d").resolve({"exam_temperature": "0"})
+    assert spec.params["exam_temperature"] == 0.0
+    assert spec.params["exam_tokens"] == 768
+    assert JobSpec(name="t", base_model="m", dataset="d").resolve().params["exam_temperature"] == 0.7
