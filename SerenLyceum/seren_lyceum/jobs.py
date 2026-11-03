@@ -87,12 +87,15 @@ class JobSpec:
     export: dict[str, Any] = field(default_factory=lambda: {"quant": "Q5_K_M"})
     notes: str = ""
     test_dataset: str = ""        # a dataset to test on instead of a random share held back
+    kind: str = "model"           # "model": a language model learns; "voice": a TTS model learns a voice
     id: str = ""
     created_at: float = 0.0
 
     def resolve(self, overrides: Optional[dict[str, Any]] = None) -> "JobSpec":
         """The numbers for this effort, with anything the person set by hand
         on top. Unknown keys in overrides are ignored, not passed through."""
+        if self.kind == "voice":
+            return self._resolve_voice(overrides)
         if self.effort not in EFFORT:
             raise ValueError(f"effort is one of {', '.join(EFFORT)}, not {self.effort!r}")
         level = {k: v for k, v in EFFORT[self.effort].items() if k != "say"}
@@ -111,6 +114,22 @@ class JobSpec:
         quant = (self.export or {}).get("quant", "Q5_K_M")
         if quant not in QUANTS:
             raise ValueError(f"quant is one of {', '.join(QUANTS)}, not {quant!r}")
+        return self
+
+    def _resolve_voice(self, overrides: Optional[dict[str, Any]]) -> "JobSpec":
+        """A voice run's numbers (seren_lyceum.voice): its own effort levels,
+        no LoRA, no GGUF - what comes out is a voice model folder."""
+        from .voice import VOICE_DEFAULTS, VOICE_EFFORT
+        if self.effort not in VOICE_EFFORT:
+            raise ValueError(f"effort is one of {', '.join(VOICE_EFFORT)}, not {self.effort!r}")
+        params = {**VOICE_DEFAULTS, **{k: v for k, v in VOICE_EFFORT[self.effort].items() if k != "say"}}
+        for k, v in (overrides or {}).items():
+            if k in params and v not in (None, ""):
+                params[k] = type(params[k])(v) if not isinstance(params[k], bool) else bool(v)
+        if not 0 < params["learning_rate"] <= 1e-4:
+            raise ValueError("a voice's learning rate is small: above 1e-4 it wrecks the model (2e-6 is the tested one)")
+        params["speaker"] = slug(str(params["speaker"]), 24).replace("-", "_") or "voice"
+        self.params, self.export = params, {"kind": "voice"}
         return self
 
 
@@ -140,6 +159,11 @@ class JobStore:
         (d / "out").mkdir()
         spec.id, spec.created_at = job_id, time.time()
         shutil.copyfile(dataset_dir / "data.jsonl", d / "data" / "train.jsonl")
+        if (dataset_dir / "audio").is_dir():          # a voice dataset: the clips come too
+            shutil.copytree(dataset_dir / "audio", d / "data" / "audio")
+            for extra in ("ref.wav", "ref.txt"):
+                if (dataset_dir / extra).is_file():
+                    shutil.copyfile(dataset_dir / extra, d / "data" / extra)
         if test_dir is not None:
             shutil.copyfile(test_dir / "data.jsonl", d / "data" / "test.jsonl")
         _write_yaml(d / "job.yaml", asdict(spec))

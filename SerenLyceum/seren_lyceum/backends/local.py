@@ -37,6 +37,8 @@ class LocalBackend:
         self.local = cfg.local
         self._check: Optional[dict[str, Any]] = None
         self._checked_at = 0.0
+        self._vcheck: Optional[dict[str, Any]] = None
+        self._vchecked_at = 0.0
         self._procs: dict[int, subprocess.Popen] = {}
         self.modules: list[str] = []      # what the extras need; the app sets it from the registry
 
@@ -63,8 +65,28 @@ class LocalBackend:
         self._check, self._checked_at = rep, time.time()
         return rep
 
+    def check_voice(self, fresh: bool = False) -> dict[str, Any]:
+        """The voice training environment's report (qwen-tts, whisper, the GPU)."""
+        if not self.local.voice_python:
+            return {"ok": False, "why": "this box has no voice training environment (local.voice_python is empty)"}
+        if not fresh and self._vcheck is not None and time.time() - self._vchecked_at < CHECK_TTL:
+            return self._vcheck
+        try:
+            out = subprocess.run([self.local.voice_python, "-m", "seren_lyceum.trainer.cli", "--check", "--voice"],
+                                 capture_output=True, text=True, timeout=180)
+            rep = json.loads((out.stdout or "").strip().splitlines()[-1]) if out.stdout.strip() else None
+            if rep is None:
+                rep = {"ok": False, "why": (out.stderr or "the check printed nothing").strip()[-400:]}
+        except FileNotFoundError:
+            rep = {"ok": False, "why": f"the voice training environment is not there: {self.local.voice_python}"}
+        except (subprocess.TimeoutExpired, ValueError, IndexError) as e:
+            rep = {"ok": False, "why": f"the voice check did not answer: {type(e).__name__}"}
+        self._vcheck, self._vchecked_at = rep, time.time()
+        return rep
+
     def describe(self) -> dict[str, Any]:
         c = self.check()
+        v = self.check_voice()
         label = self.local.label or "this box"
         gpu = c.get("gpu")
         if c.get("ok") and gpu:
@@ -75,7 +97,10 @@ class LocalBackend:
         else:
             say = f"{label} cannot train yet: {c.get('why')}"
         return {"name": self.name, "kind": self.kind, "label": label, "ready": bool(c.get("ok") and gpu),
-                "say": say, "check": c, "cost": "free", "parallel": self.local.max_parallel}
+                "say": say, "check": c, "cost": "free", "parallel": self.local.max_parallel,
+                "voice": {"ready": bool(v.get("ok") and v.get("gpu")), "check": v,
+                          "say": (f"Voices train here too: qwen-tts {v.get('qwen_tts')}, whisper to check what it says."
+                                  if v.get("ok") else f"No voice training here: {v.get('why')}")}}
 
     # -- running ---------------------------------------------------------------
     def start(self, job_dir: Path, spec: Any) -> dict[str, Any]:
@@ -93,7 +118,12 @@ class LocalBackend:
             kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | 0x00000008   # DETACHED_PROCESS
         else:
             kw["start_new_session"] = True
-        p = subprocess.Popen([self.local.python, "-m", "seren_lyceum.trainer.cli", str(job_dir)], **kw)
+        python = self.local.python
+        if getattr(spec, "kind", "model") == "voice":
+            if not self.local.voice_python:
+                raise RuntimeError("this box has no voice training environment (local.voice_python)")
+            python = self.local.voice_python
+        p = subprocess.Popen([python, "-m", "seren_lyceum.trainer.cli", str(job_dir)], **kw)
         log.close()
         self._procs[p.pid] = p
         return {"backend": self.name, "pid": p.pid, "started_at": time.time(), "host": _host()}

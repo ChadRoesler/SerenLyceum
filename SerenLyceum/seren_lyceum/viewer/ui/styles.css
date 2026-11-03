@@ -290,3 +290,13 @@ body.modal-open { overflow: hidden; }
 }
 .imp textarea { width: 100%; min-width: 0; margin-top: 8px; resize: vertical; background: var(--bg-2); border: 1px solid var(--line);
                 border-radius: 9px; color: var(--text); padding: 7px 10px; font: inherit; }
+
+/* a voice run's exam (2 Nov 2026) */
+table.exam { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 4px; }
+table.exam th { text-align: left; font-weight: 600; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding: 4px 6px; }
+table.exam td { padding: 5px 6px; border-top: 1px solid var(--line); }
+table.exam tr.best td { background: rgba(124, 196, 138, 0.08); }
+.ex-take { display: grid; grid-template-columns: 150px minmax(180px, 260px) 1fr; gap: 8px; align-items: center; margin: 4px 0; }
+.ex-take audio { width: 100%; height: 30px; }
+.ex-l { font-size: 12px; color: var(--muted); }
+.ex-h { font-size: 13px; }

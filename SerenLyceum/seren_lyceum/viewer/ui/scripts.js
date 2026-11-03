@@ -18,7 +18,15 @@ const ADV = {
     batch_size: ["Examples at once", "batch size"], grad_accum: ["Steps added up per update", "gradient accumulation"],
     eval_fraction: ["Share held back to test with", "eval fraction"],
     exam_temperature: ["How it answers the test (0: the same every time)", "exam temperature"],
+    exam_clips: ["Clips held back as the exam", "exam clips"], speaker: ["The name the voice answers to", "speaker"],
 };
+const ADV_TEXT = new Set(["speaker"]);
+
+// ── voices (seren_lyceum.voice) ─────────────────────────────────────────────
+// A voice dataset picks the walkthrough's voice mode: voice models, voice
+// effort levels, no GGUF, no test set (the exam is held back from the clips).
+function pickedDs() { return L.datasets.find(d => d.id === L.pick.data); }
+function voiceMode() { const d = pickedDs(); return !!(d && d.use === "voice"); }
 
 function err(msg) { $("globalErr").innerHTML = msg ? `<div class="err">⚠ ${escapeHtml(msg)}</div>` : ""; }
 
@@ -302,6 +310,7 @@ function logHtml(lines) {
 }
 
 function renderJob(j) {
+    if ((j.spec || {}).kind === "voice") return renderVoiceJob(j);
     const st = j.status || {}, sp = j.spec || {}, p = sp.params || {};
     const live = LIVE.includes(st.state);
     let line = st.message || "";
@@ -389,6 +398,148 @@ function renderJob(j) {
     if (L.modal === `chart:${j.id}`) $("modalBody").innerHTML = lossChart(j.metrics || [], true);
 }
 
+// ── a voice run's page ───────────────────────────────────────────────────────
+// The stages and the learning curve as usual, then the exam: the same held-back
+// lines read untrained (cloning) and after every pass, beside the real clip,
+// with what Whisper heard. The exam only re-renders when a new pass lands, so
+// a clip you are listening to keeps playing through the page's heartbeat.
+function examPasses(samples) {
+    const order = [], by = {};
+    for (const s of samples) {
+        const k = s.epoch;
+        if (!by[k]) { by[k] = { tag: k, label: s.label || k, rows: [] }; order.push(by[k]); }
+        by[k].rows.push(s);
+    }
+    for (const ps of order) {
+        ps.wer = ps.rows.reduce((n, r) => n + (r.wer || 0), 0) / Math.max(1, ps.rows.length);
+        ps.ranOn = ps.rows.filter(r => r.ran_on).length;
+        const sp = ps.rows.map(r => r.speed).filter(Boolean);
+        ps.speed = sp.length ? sp.reduce((a, b) => a + b, 0) / sp.length : null;
+    }
+    return order;
+}
+const pct = x => `${Math.round((x || 0) * 100)}%`;
+function clip(path) { return `<audio controls preload="none" data-path="${escapeHtml(path)}"></audio>`; }
+function examHtml(j, passes, isOpen) {
+    if (!passes.length) return `<div class="muted small">The exam appears here: first the untrained model cloning the voice, then after every pass.</div>`;
+    const trained = passes.filter(x => x.tag !== "before");
+    const best = trained.slice().sort((a, b) => a.wer - b.wer || a.ranOn - b.ranOn || String(b.tag).localeCompare(String(a.tag)))[0];
+    const before = passes.find(x => x.tag === "before"), last = passes[passes.length - 1];
+    const table = `<table class="exam"><tr><th>Read by</th><th>Words wrong</th><th>Ran on</th><th>Speed</th></tr>
+        ${passes.map(x => `<tr class="${x === best ? "best" : ""}"><td>${escapeHtml(x.label)}${x === best ? ` <span class="chip rec">best</span>` : ""}</td>
+            <td>${pct(x.wer)}</td><td>${x.ranOn ? `<span class="warn">${x.ranOn} of ${x.rows.length}</span>` : "none"}</td>
+            <td>${x.speed ? `${x.speed.toFixed(2)}x real time` : "-"}</td></tr>`).join("")}</table>
+        <div class="muted small">"Words wrong" is what Whisper heard against the line (lower is better). "Ran on" means it didn't stop by itself.
+        Training has to beat the first row: that's the voice with no training at all.</div>`;
+    const lines = (passes[0].rows || []).map((r0, i) => {
+        const id = (r0.audio || "").split("/").pop();
+        const show = [before, best, last].filter((x, k, a) => x && a.indexOf(x) === k);
+        const row = (ps) => {
+            const r = ps.rows.find(x => (x.audio || "").endsWith("/" + id)) || {};
+            return `<div class="ex-take"><div class="ex-l">${escapeHtml(ps.label)}${ps === best ? " · best" : ""}</div>${r.audio ? clip(r.audio) : ""}
+                <div class="ex-h">${escapeHtml(r.got || "")} <span class="${r.ran_on ? "warn" : "muted"}">${pct(r.wer)} wrong${r.ran_on ? ", ran on" : ""}</span></div></div>`;
+        };
+        const k = `ex-all-${i}`;
+        return `<div class="sample"><div class="s-ask"><span>the line</span>${escapeHtml(r0.asked || "")}</div>
+            <div class="ex-take"><div class="ex-l">the real clip</div>${clip(r0.real)}</div>
+            ${show.map(row).join("")}
+            ${passes.length > show.length ? `<details data-k="${k}" ${isOpen(k, false) ? "open" : ""}><summary>every pass</summary>${passes.filter(x => !show.includes(x)).map(row).join("")}</details>` : ""}</div>`;
+    }).join("");
+    return `<details class="says" data-k="exam" ${isOpen("exam", true) ? "open" : ""}><summary class="h3row"><h3>How it sounds</h3>
+        <span class="muted small">${num(passes[0].rows.length)} clip${passes[0].rows.length === 1 ? "" : "s"} it never learned from, read ${passes.length} time${passes.length === 1 ? "" : "s"}</span>
+        <span class="grow"></span>${dl("samples", j.id, "Download", "", "btn ghost small-btn")}</summary>
+        ${table}<div class="samples">${lines}</div></details>`;
+}
+L.audio = L.audio || {};
+async function hydrateAudio(jobId, root) {
+    if (!root) return;
+    const tok = getToken();
+    for (const a of root.querySelectorAll("audio[data-path]")) {
+        const key = `${jobId}/${a.dataset.path}`;
+        if (L.audio[key]) { if (!a.src) a.src = L.audio[key]; continue; }
+        try {
+            const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/out/${a.dataset.path}`, { headers: tok ? { Authorization: "Bearer " + tok } : {} });
+            if (!res.ok) continue;
+            L.audio[key] = URL.createObjectURL(await res.blob());
+            a.src = L.audio[key];
+        } catch (_) { /* the next render tries again */ }
+    }
+}
+function renderVoiceJob(j) {
+    const st = j.status || {}, sp = j.spec || {}, p = sp.params || {};
+    const live = LIVE.includes(st.state);
+    let line = st.message || "";
+    if (st.stage === "train" && st.total && st.state === "running" && /^pass \d/.test(st.message || "")) {
+        line = `Learning the voice: ${st.message}, step ${num(st.step)} of ${num(st.total)}` + (st.eta_seconds ? ` · about ${dur(st.eta_seconds)} of learning left` : "");
+    }
+    if (st.state === "done") {
+        line = `Done in ${dur((st.ended_at || 0) - (st.started_at || 0))}.` + (st.best_pass ? ` Pass ${st.best_pass} read the exam best; it's below as Your voice.` : "");
+    }
+    const where = (L.overview.backends.find(b => b.name === sp.backend) || {}).label || sp.backend;
+    const elapsed = st.started_at ? ((st.ended_at || Date.now() / 1000) - st.started_at) : null;
+    const facts = [
+        ["Started from", sp.base_model],
+        ["Learning", `${sp.dataset}` + (st.rows_train ? ` · ${num(st.rows_train)} clips${st.minutes ? ` (${st.minutes} min)` : ""}, ${num(st.rows_eval || 0)} held back as the exam` : "")],
+        ["Where", where], ["How hard", `${sp.effort} · ${p.epochs} pass${p.epochs === 1 ? "" : "es"}, learning rate ${p.learning_rate}`],
+        ["Its name", p.speaker], ["Time", elapsed ? dur(elapsed) : "-"],
+    ];
+    if (st.loss != null) facts.push(["Mistakes now", `${Number(st.loss).toFixed(3)} while learning`]);
+    const samples = j.samples || [];
+    const passes = examPasses(samples);
+    const logLines = j.log || [];
+    const host = $("jobDetail");
+    const same = L.job && L.job.id === j.id;
+    const keep = {};
+    let logAt = null, oldExam = null;
+    if (same) {
+        host.querySelectorAll("details[data-k]").forEach(d => { keep[d.dataset.k] = d.open; });
+        const pre = host.querySelector(".logbox pre");
+        if (pre) logAt = { top: pre.scrollTop, bottom: pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24 };
+        oldExam = host.querySelector("#voiceExam");
+    }
+    L.job = j;
+    const isOpen = (k, dflt) => (k in keep ? keep[k] : dflt);
+    const op = (k, dflt = false) => (isOpen(k, dflt) ? "open" : "");
+    const sig = `${samples.length}:${(samples[samples.length - 1] || {}).audio || ""}`;
+    host.innerHTML = `
+        <div class="jd-head">
+            <div><h2>${escapeHtml(sp.name)}</h2><div class="muted small">${escapeHtml(j.id)} · a voice${st.fake ? " · fake run" : ""}</div></div>
+            <div class="jd-actions">${stateChip(st)}
+                ${dl("config", j.id, "Export config", "", "btn ghost")}
+                ${live ? `<button class="btn danger" onclick="stopJob('${j.id}')" ${j.stop_requested ? "disabled" : ""}>${j.stop_requested ? "Stopping…" : "Stop"}</button>`
+                       : `<button class="btn ghost" onclick="forgetJob('${j.id}')">Forget</button>`}
+            </div>
+        </div>
+        ${stageTrack(st)}
+        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        ${st.warning ? `<div class="warnbox">${escapeHtml(st.warning)}</div>` : ""}
+        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="two">
+            <div class="panel clickable" onclick="bigChart()" title="Make it bigger">${lossChart(j.metrics || [])}
+                <span class="zoom" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/>
+                <path d="M15.5 15.5 21 21M10.5 7.5v6M7.5 10.5h6"/></svg></span></div>
+            <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join("")}</dl>
+        </div>
+        <div id="voiceExam" data-sig="${escapeHtml(sig)}">${examHtml(j, passes, isOpen)}</div>
+        ${madeHtml(j, op)}
+        <div class="h3row logrow"><h3>The log</h3><span class="muted small">${num(logLines.length)} lines${live ? ", still writing" : ""}</span>
+            <span class="grow"></span>${logLines.length ? dl("log", j.id, "Download the whole log", "", "btn ghost small-btn") : ""}</div>
+        <details class="logbox" data-k="log" ${op("log", st.state === "failed")}><summary>${isOpen("log", st.state === "failed") ? "Hide it" : "Show it"}</summary>
+            <pre>${logHtml(logLines)}</pre></details>`;
+    // the same exam as last beat: put the old one back, players and all
+    if (oldExam && oldExam.dataset.sig === sig) host.querySelector("#voiceExam").replaceWith(oldExam);
+    else hydrateAudio(j.id, host.querySelector("#voiceExam"));
+    const box = host.querySelector(".logbox");
+    box.querySelector("summary").addEventListener("click", () => setTimeout(() => {
+        box.querySelector("summary").textContent = box.open ? "Hide it" : "Show it";
+        if (box.open) { const pre = box.querySelector("pre"); pre.scrollTop = pre.scrollHeight; }
+    }, 0));
+    const pre = box.querySelector("pre");
+    if (!logAt || logAt.bottom) pre.scrollTop = pre.scrollHeight;
+    else pre.scrollTop = logAt.top;
+    if (L.modal === `chart:${j.id}`) $("modalBody").innerHTML = lossChart(j.metrics || [], true);
+}
+
 // A thinking model writes <think>...</think> before it answers: the answer
 // leads, the thinking folds away.
 function sampleHtml(s, k, isOpen = () => false) {
@@ -416,6 +567,15 @@ function madeHtml(j, op) {
         return `<details class="made-group" data-k="made-${dir}" ${op(`made-${dir}`)}><summary><b>${title}</b> <span class="muted">${human(size)} · ${say}</span></summary>
             <ul class="files">${files.map(a => `<li>${link(a)}<span>${human(a.bytes)}</span></li>`).join("")}</ul></details>`;
     };
+    if (all.some(a => a.path.startsWith("voice-model/"))) {
+        const files = all.filter(a => a.path.startsWith("voice-model/")), size = files.reduce((n, a) => n + a.bytes, 0);
+        const top = all.filter(a => !a.path.includes("/"));
+        return `<h3>What it made</h3>
+            <details class="made-group" data-k="made-voice" ${op("made-voice")}><summary><b>Your voice</b> <span class="muted">${human(size)} ·
+            voice-model/, a Qwen3-TTS custom voice; HOW-TO-USE.txt says how to load it</span></summary>
+            <ul class="files">${files.map(a => `<li>${link(a)}<span>${human(a.bytes)}</span></li>`).join("")}</ul></details>
+            <ul class="files">${top.map(a => `<li>${link(a)}<span>${human(a.bytes)}</span></li>`).join("")}</ul>`;
+    }
     const rest = all.filter(a => !a.path.endsWith(".gguf") && !a.path.includes("/"));
     return `<h3>What it made</h3>
         ${gguf.map(a => `<div class="made-main"><div><div class="mm-t">Your model</div>${link(a)}
@@ -455,13 +615,19 @@ function pick(group, value) {
 }
 
 function fillAdvanced(values = {}) {
-    const lvl = L.overview.effort[L.pick.effort || "normal"];
-    const dflt = { epochs: lvl.epochs, learning_rate: lvl.learning_rate, lora_rank: lvl.lora_rank,
-                   max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05, exam_temperature: 0.7 };
+    const vo = L.overview.voice, voice = vo && voiceMode();
+    const lvl = (voice ? vo.effort : L.overview.effort)[L.pick.effort || "normal"];
+    const dflt = voice
+        ? { epochs: lvl.epochs, learning_rate: lvl.learning_rate, batch_size: vo.defaults.batch_size,
+            grad_accum: vo.defaults.grad_accum, exam_clips: vo.defaults.exam_clips, speaker: vo.defaults.speaker }
+        : { epochs: lvl.epochs, learning_rate: lvl.learning_rate, lora_rank: lvl.lora_rank,
+            max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05, exam_temperature: 0.7 };
+    L.advMode = voice ? "voice" : "model";
     const typed = {};
     document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) typed[i.dataset.adv] = i.value.trim(); });
     $("advGrid").innerHTML = Object.entries(dflt).map(([k, v]) => `<label><span>${ADV[k][0]} <em>${ADV[k][1]}</em></span>
         <input data-adv="${k}" placeholder="${v}" value="${escapeHtml(values[k] ?? typed[k] ?? "")}" /></label>`).join("");
+    if (voice) { $("advExtras").innerHTML = ""; return; }
     renderExtras();
 }
 
@@ -519,7 +685,15 @@ function renderNew() {
             the prompt the small model saw and what finally landed.</span>
             <button class="btn" id="hipBtn" onclick="fromHippocampus()">From the hippocampus</button></div>` : "";
 
-    $("pickModel").innerHTML = o.models.map(m => card("model", m.id, `${escapeHtml(m.id.split("/").pop())} <span class="size">${m.size}</span>`,
+    const voice = !!(o.voice && ds && ds.use === "voice");
+    if ((L.advMode || "model") !== (voice ? "voice" : "model")) fillAdvanced();
+    $("testRow").hidden = voice; $("quantRow").hidden = voice;
+    $("outHead").innerHTML = `<span class="num">5</span> What should come out?` +
+        (voice ? ` <span class="muted small">a voice model folder, and every pass's exam to listen to</span>` : "");
+    const models = voice ? o.voice.models : o.models;
+    if (voice && L.pick.model && !models.some(m => m.id === L.pick.model)) delete L.pick.model;
+    if (!voice && L.pick.model && o.voice && o.voice.models.some(m => m.id === L.pick.model)) delete L.pick.model;
+    $("pickModel").innerHTML = models.map(m => card("model", m.id, `${escapeHtml(m.id.split("/").pop())} <span class="size">${m.size}</span>`,
         escapeHtml(m.say), (m.fits === false ? `<span class="warn">may not fit here (~${m.need_gb} GB)</span>` : m.fits ? `<span class="fits">fits here</span>` : "") +
         (m.needs_login ? `<span class="${o.hf_login.found ? "fits" : "warn"}">${o.hf_login.found ? "login found" : "needs a login"}</span>` : ""))).join("");
     const model = $("modelOther").value.trim() || L.pick.model;
@@ -530,9 +704,10 @@ function renderNew() {
            accepted its licence on huggingface.co. This box doesn't have one yet.${loginForm("Save it")}</div>` : "";
     L.loginAskFor = ask;
 
-    $("pickWhere").innerHTML = o.backends.map(b => card("where", b.name, escapeHtml(b.label), escapeHtml(b.say),
-        `<span class="cost">${escapeHtml(b.cost || "")}</span>`, !b.ready)).join("");
-    $("pickEffort").innerHTML = Object.entries(o.effort).map(([k, v]) => card("effort", k, k[0].toUpperCase() + k.slice(1), escapeHtml(v.say))).join("");
+    const ready = b => voice ? !!(b.voice && b.voice.ready) : b.ready;
+    $("pickWhere").innerHTML = o.backends.map(b => card("where", b.name, escapeHtml(b.label), escapeHtml(voice ? ((b.voice || {}).say || "can't train voices") : b.say),
+        `<span class="cost">${escapeHtml(b.cost || "")}</span>`, !ready(b))).join("");
+    $("pickEffort").innerHTML = Object.entries(voice ? o.voice.effort : o.effort).map(([k, v]) => card("effort", k, k[0].toUpperCase() + k.slice(1), escapeHtml(v.say))).join("");
 
     // the recommended way out leads; the rest wait in a list
     const rec = o.recommended_quant || "Q5_K_M";
@@ -546,15 +721,40 @@ function renderNew() {
     sel.classList.toggle("on", L.pick.quant !== rec);
 
     const where = o.backends.find(b => b.name === L.pick.where);
-    const missing = [!ds && "what to learn", !model && "a model", !(where && where.ready) && "where to train"].filter(Boolean);
+    const missing = [!ds && "what to learn", !model && "a model", !(where && ready(where)) && "where to train"].filter(Boolean);
     $("goSummary").innerHTML = missing.length ? `Still needed: ${missing.join(", ")}.`
+        : voice ? `Teach <b>${escapeHtml(model.split("/").pop())}</b> the voice in <b>${escapeHtml(ds.name)}</b> (${num(ds.rows)} clips, ${ds.minutes} minutes), on <b>${escapeHtml(where.label)}</b>, ${escapeHtml(L.pick.effort)} effort. It reads the exam untrained first, then after every pass.`
         : `Teach <b>${escapeHtml(model.split("/").pop())}</b> the <b>${num(ds.rows)}</b> examples in <b>${escapeHtml(ds.name)}</b>, on <b>${escapeHtml(where.label)}</b>, ${escapeHtml(L.pick.effort)} effort, out as <b>${escapeHtml(L.pick.quant === "none" ? "no GGUF" : L.pick.quant)}</b>.`;
     $("goBtn").disabled = missing.length > 0;
 }
 
 // The add form, in New training (p = "ds") and on Datasets (p = "im").
+function useChanged(p) {
+    const voice = $(p + "Use").value === "voice";
+    $(p + "File").accept = voice ? ".zip" : ".jsonl,.json,.txt";
+    $(p + "Path").hidden = !voice;
+}
+async function addVoiceDataset(p, name, note) {
+    const f = $(p + "File").files[0], path = $(p + "Path").value.trim();
+    const need = [!name && "a name", !f && !path && "a zip or a folder", !note && "a description"].filter(Boolean);
+    if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
+    const fd = new FormData();
+    fd.append("name", name); fd.append("note", note);
+    if (f) fd.append("file", f); else fd.append("path", path);
+    $(p + "Found").innerHTML = `<div class="muted">Reading the clips…</div>`;
+    let body;
+    try { body = await call("/api/datasets/voice", { method: "POST", body: fd }); }
+    catch (e) { $(p + "Found").innerHTML = `<div class="err">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
+    const d = body.dataset;
+    $(p + "Found").innerHTML = foundReport(d);
+    L.pick.data = d.id;
+    $(p + "Name").value = ""; $(p + "File").value = ""; $(p + "Note").value = ""; $(p + "Path").value = "";
+    await loadOverview();
+    if (p === "im") { L.selDs = d.id; await loadDatasets(); } else { await loadNew(); fillAdvanced(); renderNew(); }
+}
 async function addDataset(p = "ds") {
     const f = $(p + "File").files[0], name = $(p + "Name").value.trim(), note = $(p + "Note").value.trim(), use = $(p + "Use").value;
+    if (use === "voice") return addVoiceDataset(p, name, note);
     const need = [!name && "a name", !f && "a file", !note && "a description"].filter(Boolean);
     if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
     const fd = new FormData();
@@ -588,6 +788,13 @@ async function fromHippocampus() {
 }
 
 function foundReport(d) {
+    if (d.use === "voice") return `<div class="found"><b>Found ${num(d.rows)} clips</b>: ${escapeHtml(d.shape_say || "")}.
+        ${d.minutes} minutes in all, ${d.seconds_avg} seconds each on average, recorded at
+        ${Object.entries(d.sample_rates || {}).map(([r, n]) => `${num(r)} Hz (${num(n)})`).join(", ")}.
+        ${d.has_ref ? "It has a ref.wav: that is the voice's reference." : "No ref.wav: the trainer stitches one from the cleanest clips."}
+        ${d.minutes < 5 ? `<div class="warn">That's short. 10-20 minutes of clips trains well; under 5, try the no-training clone first.</div>` : ""}
+        ${d.unusable ? `<div class="warn">${num(d.unusable)} couldn't be used:
+          <ul>${d.unusable_shown.map(b => `<li>${b.line ? `line ${b.line}: ` : ""}${escapeHtml(b.why)}</li>`).join("")}</ul></div>` : ""}</div>`;
     return `<div class="found"><b>Found ${num(d.rows)} ${d.use === "questions" ? "questions" : "examples"}</b>: ${escapeHtml(d.shape_say || "")}.
         About ${num(d.tokens_est)} tokens in all (the pieces a model reads, about three quarters of a word each),
         ${num(d.chars_avg)} characters per example on average.
@@ -597,7 +804,8 @@ function foundReport(d) {
 
 function collectAdvanced() {
     const adv = { ...L.imported };
-    document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) adv[i.dataset.adv] = Number(i.value); });
+    document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) adv[i.dataset.adv] = ADV_TEXT.has(i.dataset.adv) ? i.value.trim() : Number(i.value); });
+    if (voiceMode()) return adv;
     // an imported lora_alpha belongs to the rank it came with; a new rank gets its own
     const rank = adv.lora_rank ?? L.overview.effort[L.pick.effort].lora_rank;
     if (adv.lora_alpha != null && rank !== L.importedRank) delete adv.lora_alpha;
@@ -768,6 +976,8 @@ async function boot() {
 }
 
 $("dsAdd").onclick = () => addDataset("ds");
+$("dsUse").addEventListener("change", () => useChanged("ds"));
+$("imUse").addEventListener("change", () => useChanged("im"));
 $("imAdd").onclick = () => addDataset("im");
 $("boxGrid").addEventListener("change", async (e) => {
     const x = e.target.closest("[data-extra]");

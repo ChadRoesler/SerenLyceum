@@ -30,7 +30,7 @@
             <div class="step-h"><span class="num">1</span> What should it learn?
                 <span class="tip" title="A dataset is a file of examples: a question and the answer you want, over and over. The model learns to answer like that.">?</span></div>
             <div class="cards" id="pickData"></div>
-            <div class="row test-row"><span class="muted small">Test it on:</span>
+            <div class="row test-row" id="testRow"><span class="muted small">Test it on:</span>
                 <select id="testSel"></select>
                 <span class="tip" title="At the end it answers questions it never learned from, so you can read how it does. By default those are a random few of your examples, held back. Pick a dataset of your own questions and it is tested on exactly those instead, and learns from every example.">?</span></div>
             <details class="add-data" id="addDataBox">
@@ -40,14 +40,17 @@
                     <select id="dsUse" title="What it is for">
                         <option value="learn">examples to learn from</option>
                         <option value="questions">questions to test with</option>
+                        <option value="voice">voice clips, to learn a voice (a .zip)</option>
                     </select>
                     <input id="dsFile" type="file" accept=".jsonl,.json,.txt" />
+                    <input id="dsPath" placeholder="or a folder on this box, e.g. /mnt/nvme/clips" hidden />
                 </div>
                 <textarea id="dsNote" rows="2" placeholder="what's in it, in your words (required): where it came from, what it should teach"></textarea>
                 <div class="add-go"><button class="btn" id="dsAdd">Add</button>
                     <span class="muted small">Examples: one per line (JSONL) - conversations, ShareGPT, instruction/output,
                     prompt/completion or plain text. Questions: one per line, as plain text or JSON, with the answer you
-                    expect if you have one.</span></div>
+                    expect if you have one. Voice clips: WAVs and what each says, as a manifest.jsonl ({"audio", "text"}),
+                    an LJSpeech metadata.csv, or 001.wav beside 001.txt; get the audio however you like.</span></div>
                 <div id="dsFound"></div>
                 <div id="fromHip"></div>
             </details>
@@ -79,9 +82,9 @@
         </div>
 
         <div class="step" id="step-out">
-            <div class="step-h"><span class="num">5</span> What should come out?
+            <div class="step-h" id="outHead"><span class="num">5</span> What should come out?
                 <span class="tip" title="A GGUF is the one-file kind of model llama.cpp and most local apps load. The quant is how much it's squeezed: smaller files run on smaller boxes and lose a little.">?</span></div>
-            <div class="quant-row">
+            <div class="quant-row" id="quantRow">
                 <div id="quantMain"></div>
                 <label class="quant-other"><span class="muted small">or something else:</span>
                     <select id="quantOther"></select></label>
@@ -110,8 +113,10 @@
                     <select id="imUse" title="What it is for">
                         <option value="learn">examples to learn from</option>
                         <option value="questions">questions to test with</option>
+                        <option value="voice">voice clips, to learn a voice (a .zip)</option>
                     </select>
                     <input id="imFile" type="file" accept=".jsonl,.json,.txt" />
+                    <input id="imPath" placeholder="or a folder on this box, e.g. /mnt/nvme/clips" hidden />
                 </div>
                 <textarea id="imNote" rows="2" placeholder="what's in it, in your words (required): where it came from, what it should teach"></textarea>
                 <div class="add-go"><button class="btn" id="imAdd">Add</button>

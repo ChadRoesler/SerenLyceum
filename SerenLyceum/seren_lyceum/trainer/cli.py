@@ -71,18 +71,56 @@ def check(modules: list[str] | None = None) -> dict[str, Any]:
     return rep
 
 
+def check_voice() -> dict[str, Any]:
+    """What the voice training environment has: torch and the GPU, qwen-tts
+    (the model and its own fine-tuning pieces), whisper (to hear what it says),
+    and the audio libraries. ok means a voice job can run here."""
+    import os
+    rep: dict[str, Any] = {"python": sys.version.split()[0], "missing": []}
+    if os.environ.get("SEREN_LYCEUM_FAKE_TRAIN") == "1":
+        return {**rep, "ok": True, "fake": True, "gpu": "a pretend GPU (SEREN_LYCEUM_FAKE_TRAIN=1)",
+                "qwen_tts": "fake", "whisper": "fake"}
+    try:
+        import torch
+        rep["torch"] = torch.__version__
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            rep["gpu"], rep["gpu_memory_gb"] = props.name, round(props.total_memory / 2**30)
+    except Exception as e:  # noqa: BLE001
+        rep["missing"].append(f"torch ({type(e).__name__})")
+    for mod, label in (("qwen_tts", "qwen_tts"), ("whisper", "whisper"), ("accelerate", "accelerate"),
+                       ("soundfile", "soundfile"), ("librosa", "librosa")):
+        v = _module_version(mod)
+        if v is None:
+            rep["missing"].append({"qwen_tts": "qwen-tts", "whisper": "openai-whisper"}.get(mod, mod))
+        rep[label] = v
+    rep["ok"] = not rep["missing"]
+    if not rep["ok"]:
+        rep["why"] = "missing in the voice training environment: " + ", ".join(rep["missing"])
+    return rep
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="seren-lyceum-train",
                                 description="Train one SerenLyceum job from its directory.")
     p.add_argument("job_dir", nargs="?", help="the job's directory (job.yaml, data/)")
     p.add_argument("--check", action="store_true", help="report what this environment can do, as JSON")
     p.add_argument("--modules", default=None, help="with --check: the modules to look for, comma-separated")
+    p.add_argument("--voice", action="store_true", help="with --check: the voice training environment")
     a = p.parse_args(argv)
+    if a.check and a.voice:
+        print(json.dumps(check_voice()))
+        sys.exit(0)
     if a.check:
         print(json.dumps(check([m for m in a.modules.split(",") if m] if a.modules is not None else None)))
         sys.exit(0)
     if not a.job_dir:
         p.error("give a job directory, or --check")
+    import yaml
+    spec = yaml.safe_load((Path(a.job_dir) / "job.yaml").read_text(encoding="utf-8")) or {}
+    if spec.get("kind") == "voice":
+        from .voice_qwen import run_voice_job
+        sys.exit(run_voice_job(Path(a.job_dir)))
     from .run import run_job
     sys.exit(run_job(Path(a.job_dir)))
 

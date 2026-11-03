@@ -279,6 +279,29 @@ class DatasetStore:
         tmp.rename(d)
         return meta
 
+    def add_voice(self, name: str, folder: Path, source: str = "upload", note: str = "") -> dict[str, Any]:
+        """Keep a voice dataset: the usable clips copied into audio/, what each
+        says in data.jsonl, and what was found (seren_lyceum.voice). Refused,
+        with the reason, when nothing in it can be used."""
+        from .voice import VoiceDatasetError, import_folder
+        name = (name or "").strip()
+        if not name:
+            raise DatasetError("give the dataset a name")
+        d = self.root / slug(name, 60)
+        tmp = self.root / f".{slug(name, 60)}.{int(time.time() * 1000)}"
+        tmp.mkdir()
+        try:
+            found = import_folder(Path(folder), tmp)
+        except VoiceDatasetError as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise DatasetError(str(e))
+        meta = {"name": name, "id": d.name, "source": source, "note": note, "use": "voice", "added_at": time.time(), **found}
+        _write_json(tmp / "dataset.json", meta)
+        if d.exists():
+            shutil.rmtree(d)
+        tmp.rename(d)
+        return meta
+
     def get(self, name: str) -> dict[str, Any]:
         return _read_json(self.dir(name) / "dataset.json") or {}
 

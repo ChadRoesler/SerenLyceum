@@ -47,6 +47,7 @@ from .config import ENV_PREFIX, SERVICE, LyceumConfig, load_config
 from .datasets import DatasetError, DatasetStore
 from .jobs import EFFORT, QUANTS, STAGES, JobSpec, JobStore
 from .runner import LIVE, Runner
+from . import voice as voice_mod
 
 APP_VERSION = get_version(SERVICE, fallback=_fallback_version)
 ACCENT = "#a17056"      # pithos clay: the jar Diogenes lived in, outside the schools
@@ -142,6 +143,8 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
             m["needs_login"] = hf.needs_login(m["id"])
         return {"backends": described, "effort": EFFORT, "quants": QUANTS, "stages": STAGES, "models": models,
                 "recommended_quant": "Q5_K_M", "hf_login": hf.login(cfg.local.hf_home),
+                "voice": {"models": voice_mod.VOICE_MODELS, "effort": voice_mod.VOICE_EFFORT,
+                          "defaults": voice_mod.VOICE_DEFAULTS, "routes": voice_mod.ROUTES},
                 "hippocampus": {"configured": bool(cfg.hippocampus.url)},
                 "extras": request.app.state.extras.describe(
                     next((d.get("check", {}).get("extras") for d in described if d["name"] == "local"), None)),
@@ -283,6 +286,46 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
             raise HTTPException(400, str(e))
         return {"ok": True, "dataset": meta, "report": rep}
 
+    @app.post("/api/datasets/voice")
+    async def add_voice_dataset(request: Request, name: str = Form(...), note: str = Form(""),
+                                file: Optional[UploadFile] = File(None), path: str = Form("")):
+        """Voice clips and what they say: a zip of the folder, or the path of a
+        folder already on this box (a corpus made here needs no round trip)."""
+        import shutil
+        import tempfile
+        if not note.strip():
+            raise HTTPException(400, "give it a description: whose voice, and where the clips came from in your words")
+        store = request.app.state.datasets
+        try:
+            if file is not None and file.filename:
+                tmp = Path(tempfile.mkdtemp(prefix="lyceum-voice-"))
+                try:
+                    voice_mod.unzip_to(await file.read(), tmp / "in")
+                    meta = store.add_voice(name, tmp / "in", source=file.filename, note=note)
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+            elif path.strip():
+                folder = Path(path.strip()).expanduser()
+                if not folder.is_dir():
+                    raise HTTPException(400, f"no folder at {folder} on this box")
+                meta = store.add_voice(name, folder, source=str(folder), note=note)
+            else:
+                raise HTTPException(400, "give a zip of the clips, or the path of their folder on this box")
+        except (DatasetError, voice_mod.VoiceDatasetError) as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "dataset": meta}
+
+    @app.get("/api/datasets/{ds_id}/audio/{name}")
+    async def dataset_audio(request: Request, ds_id: str, name: str):
+        try:
+            d = request.app.state.datasets.dir(ds_id) / "audio"
+        except KeyError:
+            raise HTTPException(404, f"no dataset {ds_id!r}")
+        target = (d / name).resolve()
+        if target.parent != d.resolve() or not target.is_file():
+            raise HTTPException(404, "no such clip")
+        return FileResponse(target, media_type="audio/wav")
+
     @app.get("/api/datasets/{ds_id}")
     async def dataset(request: Request, ds_id: str):
         try:
@@ -332,11 +375,13 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
         be = st.backends.get(backend)
         if be is None:
             raise HTTPException(400, f"no place to train called {backend!r}")
-        if not be.describe().get("ready"):
-            raise HTTPException(400, be.describe().get("say") or f"{backend} is not ready")
         base = str(body.get("base_model") or "").strip()
         if not base:
             raise HTTPException(400, "pick a model to start from")
+        if st.datasets.get(ds_dir.name).get("use") == "voice":
+            return _start_voice(st, be, backend, base, ds_dir, body)
+        if not be.describe().get("ready"):
+            raise HTTPException(400, be.describe().get("say") or f"{backend} is not ready")
         test_dir = None
         if body.get("test_dataset"):
             try:
@@ -347,6 +392,8 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
                 raise HTTPException(400, "testing on what it learns from tells you nothing; pick another dataset to test with")
             kinds = {("text" if s == "text" else "chat") for d in (ds_dir, test_dir)
                      for s in (st.datasets.get(d.name).get("shapes") or {})}
+            if st.datasets.get(test_dir.name).get("use") == "voice":
+                raise HTTPException(400, "voice clips can't test a language model; pick a question set")
             if len(kinds) > 1 and st.datasets.get(test_dir.name).get("use") != "questions":
                 raise HTTPException(400, "one is conversations and the other plain text; test with the same kind it learns")
         name = str(body.get("name") or "").strip() or f"{Path(base).name} on {ds_dir.name}"
@@ -434,10 +481,31 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
     return app
 
 
+def _start_voice(st, be, backend: str, base: str, ds_dir: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """A voice run (seren_lyceum.voice): its own readiness, models and numbers."""
+    voice = (be.describe().get("voice") or {})
+    if not voice.get("ready"):
+        raise HTTPException(400, voice.get("say") or f"{backend} can't train voices")
+    known = {m["id"] for m in voice_mod.VOICE_MODELS}
+    if base not in known and not ("qwen3-tts" in base.lower() and "base" in base.lower()) and not Path(base).is_dir():
+        raise HTTPException(400, "a voice starts from a Qwen3-TTS Base model (the tested one is Qwen/Qwen3-TTS-12Hz-1.7B-Base)")
+    if body.get("test_dataset"):
+        raise HTTPException(400, "a voice is tested on clips held back from its own dataset; leave the test set empty")
+    name = str(body.get("name") or "").strip() or f"{Path(base).name} voice from {ds_dir.name}"
+    spec = JobSpec(name=name, base_model=base, dataset=ds_dir.name, backend=backend, kind="voice",
+                   effort=str(body.get("effort") or "normal"), notes=str(body.get("notes") or ""))
+    try:
+        spec.resolve(dict(body.get("advanced") or {}))
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    job_id = st.jobs.create(spec, ds_dir, None)
+    return {"ok": True, "id": job_id}
+
+
 def _config_of(spec: JobSpec) -> dict[str, Any]:
     """A training's answers as a config a person can keep, share and import:
     the choices, and every number behind the effort level."""
-    return {"kind": "seren-lyceum-config", "version": 1, "name": spec.name, "base_model": spec.base_model,
+    return {"kind": "seren-lyceum-config", "version": 1, "training": spec.kind, "name": spec.name, "base_model": spec.base_model,
             "dataset": spec.dataset, "test_dataset": spec.test_dataset, "backend": spec.backend, "effort": spec.effort,
             "quant": (spec.export or {}).get("quant", "Q5_K_M"), "notes": spec.notes,
             "advanced": {**dict(spec.params or {}),

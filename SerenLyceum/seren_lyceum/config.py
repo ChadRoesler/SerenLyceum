@@ -83,6 +83,10 @@ class LocalConfig:
     install, for turning a finished model into a GGUF file; without it a job
     still ends with the merged model and the adapter."""
     python: str = ""
+    # the voice training environment: torch + qwen-tts + openai-whisper (qwen-tts
+    # pins its own transformers, so it cannot share `python`'s venv). Empty =
+    # this box does not train voices.
+    voice_python: str = ""
     llama_cpp: str = ""
     hf_home: str = ""                # Hugging Face's home (models, the login); empty = $HF_HOME
     label: str = ""                  # how the UI names this box ("the Spark")
@@ -96,6 +100,7 @@ class LocalConfig:
         except (TypeError, ValueError):
             par = 1
         return cls(python=str(d.get("python") or "").strip(),
+                   voice_python=str(d.get("voice_python") or "").strip(),
                    llama_cpp=str(d.get("llama_cpp") or "").strip(),
                    hf_home=str(d.get("hf_home") or "").strip(),
                    label=str(d.get("label") or "").strip(),
