@@ -946,21 +946,32 @@ async function switchTab(tab) {
     } catch (e) { err(e.message); }
 }
 
+// What a beat compares: each training's state and step, nothing that only ticks.
+const beatKey = jobs => Object.fromEntries(jobs.map(j => [j.id, `${j.status.state}/${j.status.step}`]));
+
+// The shell's watch() does the beating: the list is redrawn only when a
+// training's state or step moved, and only while the Trainings tab is the one
+// showing (a falsy url sits the beat out). A failed beat says nothing; the
+// next one tries again.
 function heartbeat() {
-    clearInterval(L.poll);
-    L.poll = setInterval(async () => {
-        if (!document.getElementById("trainings").classList.contains("active")) return;
-        try {
-            const was = Object.fromEntries(L.jobs.map(j => [j.id, `${j.status.state}/${j.status.step}`]));
-            L.jobs = (await call("/api/jobs")).jobs;
-            const now = Object.fromEntries(L.jobs.map(j => [j.id, `${j.status.state}/${j.status.step}`]));
-            if (JSON.stringify(now) !== JSON.stringify(was)) renderJobList();
-            const j = L.sel && L.jobs.find(x => x.id === L.sel);
-            // a live one every beat; a finished one once more, the beat it changed
-            if (j && (LIVE.includes(j.status.state) || now[j.id] !== was[j.id])) loadJob(L.sel);
-            $("count-running").textContent = L.jobs.filter(j => LIVE.includes(j.status.state)).length || "";
-        } catch (_) { /* the next beat tries again */ }
-    }, 2000);
+    if (L.poll) L.poll();
+    L.poll = watch(
+        () => document.getElementById("trainings").classList.contains("active") && "/api/jobs",
+        2000,
+        () => renderJobList(),
+        {
+            fetch: call,   // ours says what the service said, not just the status line
+            signature: d => JSON.stringify(beatKey(d.jobs)),
+            each: d => {
+                const was = beatKey(L.jobs);
+                L.jobs = d.jobs;
+                const now = beatKey(L.jobs);
+                const j = L.sel && L.jobs.find(x => x.id === L.sel);
+                // a live one every beat; a finished one once more, the beat it changed
+                if (j && (LIVE.includes(j.status.state) || now[j.id] !== was[j.id])) loadJob(L.sel);
+                $("count-running").textContent = L.jobs.filter(j => LIVE.includes(j.status.state)).length || "";
+            },
+        });
 }
 
 function reload() { L.overview = null; boot(); }
