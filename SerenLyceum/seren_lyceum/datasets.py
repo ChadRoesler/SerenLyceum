@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from .jobs import _read_json, _write_json, slug
+from .jobs import _read_json, _write_json, replace_atomic, slug
 
 ROLES = {"system", "user", "assistant"}
 _SHAREGPT_ROLE = {"human": "user", "user": "user", "gpt": "assistant", "assistant": "assistant",
@@ -301,6 +301,60 @@ class DatasetStore:
             shutil.rmtree(d)
         tmp.rename(d)
         return meta
+
+    def add_images(self, name: str, folder: Path, source: str = "upload", note: str = "") -> dict[str, Any]:
+        """Keep a picture dataset: the usable images (or clips) copied into
+        media/, each one's caption in data.jsonl, and what was found
+        (seren_lyceum.image). Pictures with no caption are kept: the caption
+        helper or the person writes them later."""
+        from .image import ImageDatasetError, import_folder
+        name = (name or "").strip()
+        if not name:
+            raise DatasetError("give the dataset a name")
+        d = self.root / slug(name, 60)
+        tmp = self.root / f".{slug(name, 60)}.{int(time.time() * 1000)}"
+        tmp.mkdir()
+        try:
+            found = import_folder(Path(folder), tmp)
+        except ImageDatasetError as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise DatasetError(str(e))
+        meta = {"name": name, "id": d.name, "source": source, "note": note, "use": found["media"],
+                "added_at": time.time(), **found}
+        _write_json(tmp / "dataset.json", meta)
+        if d.exists():
+            shutil.rmtree(d)
+        tmp.rename(d)
+        return meta
+
+    def set_captions(self, name: str, captions: dict[str, str], keep_written: bool = False) -> dict[str, Any]:
+        """Change some pictures' captions: {"media/00001-x.png": "..."}.
+        keep_written leaves a picture that already has a caption alone (the
+        caption helper's default: what a person wrote is not written over).
+        Returns how many changed and the dataset's new counts."""
+        from .image import recount
+        d = self.dir(name)
+        meta = self.get(name)
+        if meta.get("use") not in ("image", "video"):
+            raise DatasetError("only a picture dataset has captions")
+        rows = [json.loads(x) for x in (d / "data.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+        known = {r["media"] for r in rows}
+        unknown = [k for k in captions if k not in known]
+        changed = 0
+        for r in rows:
+            if r["media"] not in captions:
+                continue
+            new = re.sub(r"\s+", " ", str(captions[r["media"]] or "")).strip()
+            if keep_written and (r.get("caption") or "").strip():
+                continue
+            if new != (r.get("caption") or ""):
+                r["caption"] = new
+                changed += 1
+        if changed:
+            replace_atomic(d / "data.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+            meta.update(recount(rows), captions_changed_at=time.time())
+            _write_json(d / "dataset.json", meta)
+        return {"changed": changed, "unknown": unknown[:8], "dataset": meta}
 
     def get(self, name: str) -> dict[str, Any]:
         return _read_json(self.dir(name) / "dataset.json") or {}

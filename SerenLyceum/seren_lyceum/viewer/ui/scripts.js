@@ -185,7 +185,8 @@ function renderBox() {
             <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join("")}</dl>
             ${b.kind === "local" ? `<button class="btn" onclick="recheck('${b.name}')">Check again</button>` : ""}
         </div>`;
-    }).join("") + loginCard() + extrasCard();
+    }).join("") + loginCard() + captionersCard() + extrasCard();
+    watchFetches();
 }
 
 async function recheck(name) {
@@ -211,6 +212,7 @@ function stateChip(st) {
 function jobProgress(st) {
     if (!st) return 0;
     if (st.state === "done") return 1;
+    if (st.kind === "fetch") return st.total_bytes ? Math.min(1, (st.got_bytes || 0) / st.total_bytes) : 0;
     const si = st.stage_index ?? -1;
     if (si < 0) return 0;
     const inTrain = st.total ? (st.step || 0) / st.total : 0;
@@ -229,7 +231,7 @@ function renderJobList() {
         const pct = Math.round(jobProgress(st) * 100);
         return `<button class="job-row ${L.sel === j.id ? "sel" : ""}" onclick="selectJob('${j.id}')">
             <div class="jr-top"><span class="jr-name">${escapeHtml(j.name)}</span>${stateChip(st)}</div>
-            <div class="jr-sub">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.dataset)} · ${ago(j.created_at)}</div>
+            <div class="jr-sub">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.kind === "fetch" ? "a download" : j.dataset)} · ${ago(j.created_at)}</div>
             <div class="bar"><i style="width:${pct}%"></i></div>
         </button>`;
     }).join("");
@@ -311,6 +313,9 @@ function logHtml(lines) {
 
 function renderJob(j) {
     if ((j.spec || {}).kind === "voice") return renderVoiceJob(j);
+    if ((j.spec || {}).kind === "image") return renderImageJob(j);
+    if ((j.spec || {}).kind === "caption") return renderCaptionJob(j);
+    if ((j.spec || {}).kind === "fetch") return renderFetchJob(j);
     const st = j.status || {}, sp = j.spec || {}, p = sp.params || {};
     const live = LIVE.includes(st.state);
     let line = st.message || "";
@@ -558,6 +563,7 @@ function sampleHtml(s, k, isOpen = () => false) {
 function madeHtml(j, op) {
     const all = j.artifacts || [];
     if (!all.length) return "";
+    if ((j.spec || {}).kind === "image") return madeLoraHtml(j, op);
     const link = a => dl("out", j.id, escapeHtml(a.path.split("/").pop()), a.path);
     const gguf = all.filter(a => a.path.endsWith(".gguf"));
     const group = (dir, title, say) => {
@@ -615,6 +621,7 @@ function pick(group, value) {
 }
 
 function fillAdvanced(values = {}) {
+    if (L.overview.image && pictureMode()) return fillAdvancedPictures(values);
     const vo = L.overview.voice, voice = vo && voiceMode();
     const lvl = (voice ? vo.effort : L.overview.effort)[L.pick.effort || "normal"];
     const dflt = voice
@@ -622,9 +629,10 @@ function fillAdvanced(values = {}) {
             grad_accum: vo.defaults.grad_accum, exam_clips: vo.defaults.exam_clips, speaker: vo.defaults.speaker }
         : { epochs: lvl.epochs, learning_rate: lvl.learning_rate, lora_rank: lvl.lora_rank,
             max_length: 4096, batch_size: 2, grad_accum: 8, eval_fraction: 0.05, exam_temperature: 0.7 };
+    const fromPictures = (L.advMode || "").startsWith("pictures-");
     L.advMode = voice ? "voice" : "model";
     const typed = {};
-    document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) typed[i.dataset.adv] = i.value.trim(); });
+    if (!fromPictures) document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) typed[i.dataset.adv] = i.value.trim(); });
     $("advGrid").innerHTML = Object.entries(dflt).map(([k, v]) => `<label><span>${ADV[k][0]} <em>${ADV[k][1]}</em></span>
         <input data-adv="${k}" placeholder="${v}" value="${escapeHtml(values[k] ?? typed[k] ?? "")}" /></label>`).join("");
     if (voice) { $("advExtras").innerHTML = ""; return; }
@@ -668,7 +676,7 @@ function renderNew() {
     const learn = L.datasets.filter(d => d.use !== "questions"), qsets = L.datasets.filter(d => d.use === "questions");
     const ds = learn.find(d => d.id === L.pick.data);
     $("pickData").innerHTML = (learn.length ? learn.map(d => card("data", d.id, escapeHtml(d.name),
-        `${num(d.rows)} examples · ${escapeHtml(d.shape_say || "")}` + (d.note ? `<br><span class="c-note">${escapeHtml(d.note)}</span>` : ""))).join("")
+        `${num(d.rows)} ${unitOf(d)} · ${escapeHtml(d.shape_say || "")}` + (d.note ? `<br><span class="c-note">${escapeHtml(d.note)}</span>` : ""))).join("")
         : `<div class="empty">No datasets yet - add one below.</div>`) +
         (ds ? `<div class="peek-row"><button class="btn ghost small-btn" onclick="readDataset('${ds.id}')">Preview ${escapeHtml(ds.name)}</button></div>` : "");
     if (!learn.length) $("addDataBox").open = true;
@@ -685,6 +693,10 @@ function renderNew() {
             the prompt the small model saw and what finally landed.</span>
             <button class="btn" id="hipBtn" onclick="fromHippocampus()">From the hippocampus</button></div>` : "";
 
+    const pic = !!(o.image && ds && isPictures(ds));
+    $("picKind").innerHTML = "";
+    if (pic) return renderNewPictures(ds);
+    $("modelOther").placeholder = "owner/model-name";
     const voice = !!(o.voice && ds && ds.use === "voice");
     if ((L.advMode || "model") !== (voice ? "voice" : "model")) fillAdvanced();
     $("testRow").hidden = voice; $("quantRow").hidden = voice;
@@ -693,6 +705,7 @@ function renderNew() {
     const models = voice ? o.voice.models : o.models;
     if (voice && L.pick.model && !models.some(m => m.id === L.pick.model)) delete L.pick.model;
     if (!voice && L.pick.model && o.voice && o.voice.models.some(m => m.id === L.pick.model)) delete L.pick.model;
+    if (L.pick.model && o.image && o.image.models.some(m => m.id === L.pick.model)) delete L.pick.model;
     $("pickModel").innerHTML = models.map(m => card("model", m.id, `${escapeHtml(m.id.split("/").pop())} <span class="size">${m.size}</span>`,
         escapeHtml(m.say), (m.fits === false ? `<span class="warn">may not fit here (~${m.need_gb} GB)</span>` : m.fits ? `<span class="fits">fits here</span>` : "") +
         (m.needs_login ? `<span class="${o.hf_login.found ? "fits" : "warn"}">${o.hf_login.found ? "login found" : "needs a login"}</span>` : ""))).join("");
@@ -730,9 +743,10 @@ function renderNew() {
 
 // The add form, in New training (p = "ds") and on Datasets (p = "im").
 function useChanged(p) {
-    const voice = $(p + "Use").value === "voice";
-    $(p + "File").accept = voice ? ".zip" : ".jsonl,.json,.txt";
-    $(p + "Path").hidden = !voice;
+    const use = $(p + "Use").value, folder = use === "voice" || use === "pictures";
+    $(p + "File").accept = folder ? ".zip" : ".jsonl,.json,.txt";
+    $(p + "Path").hidden = !folder;
+    $(p + "Path").placeholder = use === "pictures" ? "or a folder on this box, e.g. /mnt/nvme/lora-train/my-set" : "or a folder on this box, e.g. /mnt/nvme/clips";
 }
 async function addVoiceDataset(p, name, note) {
     const f = $(p + "File").files[0], path = $(p + "Path").value.trim();
@@ -755,6 +769,7 @@ async function addVoiceDataset(p, name, note) {
 async function addDataset(p = "ds") {
     const f = $(p + "File").files[0], name = $(p + "Name").value.trim(), note = $(p + "Note").value.trim(), use = $(p + "Use").value;
     if (use === "voice") return addVoiceDataset(p, name, note);
+    if (use === "pictures") return addPictureDataset(p, name, note);
     const need = [!name && "a name", !f && "a file", !note && "a description"].filter(Boolean);
     if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
     const fd = new FormData();
@@ -788,6 +803,7 @@ async function fromHippocampus() {
 }
 
 function foundReport(d) {
+    if (isPictures(d)) return pictureReport(d);
     if (d.use === "voice") return `<div class="found"><b>Found ${num(d.rows)} clips</b>: ${escapeHtml(d.shape_say || "")}.
         ${d.minutes} minutes in all, ${d.seconds_avg} seconds each on average, recorded at
         ${Object.entries(d.sample_rates || {}).map(([r, n]) => `${num(r)} Hz (${num(n)})`).join(", ")}.
@@ -806,6 +822,7 @@ function collectAdvanced() {
     const adv = { ...L.imported };
     document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) adv[i.dataset.adv] = ADV_TEXT.has(i.dataset.adv) ? i.value.trim() : Number(i.value); });
     if (voiceMode()) return adv;
+    if (pictureMode()) return collectAdvancedPictures(adv);
     // an imported lora_alpha belongs to the rank it came with; a new rank gets its own
     const rank = adv.lora_rank ?? L.overview.effort[L.pick.effort].lora_rank;
     if (adv.lora_alpha != null && rank !== L.importedRank) delete adv.lora_alpha;
@@ -818,6 +835,12 @@ async function startTraining() {
                    backend: L.pick.where, effort: L.pick.effort, quant: L.pick.quant,
                    name: $("jobName").value.trim(), notes: $("jobNotes").value.trim(), advanced: collectAdvanced(),
                    test_dataset: L.pick.test || "" };
+    if (pictureMode()) {
+        delete body.quant; delete body.test_dataset;
+        body.lora_kind = L.pick.loraKind || "character";
+        body.trigger = ($("picTrigger") || {}).value?.trim() ?? "";
+        if (body.advanced.arch) body.arch = body.advanced.arch;
+    }
     $("goBtn").disabled = true;
     try {
         const r = await call("/api/jobs", { method: "POST", body: JSON.stringify(body) });
@@ -878,8 +901,9 @@ async function loadDatasets() {
     L.datasets = (await call("/api/datasets")).datasets;
     const el = $("dsList");
     el.innerHTML = L.datasets.length ? L.datasets.map(d => `<button class="job-row ${L.selDs === d.id ? "sel" : ""}" data-ds="${d.id}" onclick="showDataset('${d.id}')">
-        <div class="jr-top"><span class="jr-name">${escapeHtml(d.name)}</span>${d.use === "questions" ? `<span class="chip q">questions</span>` : ""}</div>
-        <div class="jr-sub">${num(d.rows)} ${d.use === "questions" ? "to test with" : "to learn from"} · ${ago(d.added_at)}</div></button>`).join("")
+        <div class="jr-top"><span class="jr-name">${escapeHtml(d.name)}</span>${d.use === "questions" ? `<span class="chip q">questions</span>`
+            : isPictures(d) ? `<span class="chip q">${d.use === "video" ? "clips" : "pictures"}</span>` : d.use === "voice" ? `<span class="chip q">voice</span>` : ""}</div>
+        <div class="jr-sub">${num(d.rows)} ${d.use === "questions" ? "to test with" : `${unitOf(d)} to learn from`}${isPictures(d) && d.uncaptioned ? ` · ${num(d.uncaptioned)} need a caption` : ""} · ${ago(d.added_at)}</div></button>`).join("")
         : `<div class="empty">No datasets yet. Import one above.</div>`;
     if (L.selDs) showDataset(L.selDs);
 }
@@ -895,6 +919,7 @@ async function showDataset(id) {
     let r;
     try { r = await call(`/api/datasets/${id}`); } catch (e) { err(e.message); return; }
     const d = r.dataset;
+    if (isPictures(d)) return showPictureDataset(d);
     $("dsDetail").innerHTML = `<div class="jd-head"><div><h2>${escapeHtml(d.name)}</h2>
         <div class="muted small">${escapeHtml(d.source || "")}</div></div>
         <div class="jd-actions"><button class="btn" onclick="readDataset('${d.id}')">Read it all</button>
@@ -947,7 +972,7 @@ async function switchTab(tab) {
 }
 
 // What a beat compares: each training's state and step, nothing that only ticks.
-const beatKey = jobs => Object.fromEntries(jobs.map(j => [j.id, `${j.status.state}/${j.status.step}`]));
+const beatKey = jobs => Object.fromEntries(jobs.map(j => [j.id, `${j.status.state}/${j.status.step}/${j.status.got_bytes || 0}`]));
 
 // The shell's watch() does the beating: the list is redrawn only when a
 // training's state or step moved, and only while the Trainings tab is the one
@@ -1001,5 +1026,505 @@ $("modelOther").addEventListener("input", () => { if ($("modelOther").value.trim
 $("testSel").addEventListener("change", () => { L.pick.test = $("testSel").value; renderNew(); });
 $("quantOther").addEventListener("change", () => { L.pick.quant = $("quantOther").value || L.overview.recommended_quant; renderNew(); });
 $("cfgFile").addEventListener("change", () => { const f = $("cfgFile").files[0]; if (f) importConfig(f); $("cfgFile").value = ""; });
+
+// ── pictures (seren_lyceum.image) ────────────────────────────────────────────
+// A picture dataset picks the walkthrough's picture mode: what kind of LoRA
+// (character, style, thing - the same trainer, different advice about the
+// captions), its trigger word, picture models, steps rather than passes, and
+// a LoRA for ComfyUI out instead of a GGUF. The caption helper lives on the
+// dataset's page. Pictures load through the token like the voice clips do.
+function isPictures(d) { return !!d && (d.use === "image" || d.use === "video"); }
+function pictureMode() { return isPictures(pickedDs()); }
+function unitOf(d) { return d.use === "voice" || d.use === "video" ? "clips" : d.use === "image" ? "pictures" : "examples"; }
+const PIC_ADV = {
+    steps: ["Steps it learns for", "steps"], learning_rate: ["How big each lesson's step is", "learning rate"],
+    lora_rank: ["How much new it can hold", "LoRA rank"], save_every: ["A checkpoint and samples every", "save every"],
+    batch_size: ["Pictures at once", "batch size"], caption_dropout: ["Share of steps it sees no caption", "caption dropout"],
+    sample_seed: ["The samples' seed", "seed"], resolution: ["Sizes it learns at", "resolution"],
+};
+L.imgs = L.imgs || {};
+
+async function authedUrl(url) {
+    if (L.imgs[url]) return L.imgs[url];
+    const tok = getToken();
+    const res = await fetch(url, { headers: tok ? { Authorization: "Bearer " + tok } : {} });
+    if (!res.ok) throw new Error(res.status);
+    return (L.imgs[url] = URL.createObjectURL(await res.blob()));
+}
+async function hydrateImgs(root) {
+    if (!root) return;
+    for (const el of root.querySelectorAll("[data-src]")) {
+        if (el.src && el.src.startsWith("blob:")) continue;
+        try { el.src = await authedUrl(el.dataset.src); } catch (_) { el.classList.add("broken"); }
+    }
+}
+function mediaUrl(ds, media) { return `/api/datasets/${encodeURIComponent(ds)}/media/${encodeURIComponent(media.split("/").pop())}`; }
+function outUrl(job, path) { return `/api/jobs/${encodeURIComponent(job)}/out/${path}`; }
+function thumb(url, cls = "thumb", video = false) {
+    return video ? `<video class="${cls}" data-src="${escapeHtml(url)}" muted loop preload="none" onmouseenter="this.play()" onmouseleave="this.pause()"></video>`
+                 : `<img class="${cls}" data-src="${escapeHtml(url)}" alt="" loading="lazy" />`;
+}
+
+function pictureReport(d) {
+    const kind = d.use === "video" ? "clips" : "pictures";
+    return `<div class="found"><b>Found ${num(d.rows)} ${kind}</b>: ${escapeHtml(d.shape_say || "")}.
+        ${num(d.captioned)} ha${d.captioned === 1 ? "s" : "ve"} a caption${d.uncaptioned ? `, <b>${num(d.uncaptioned)} need${d.uncaptioned === 1 ? "s" : ""} one</b>: the caption helper on the Datasets tab can write them` : ""}.
+        ${d.largest ? `From ${num(d.smallest)} to ${num(d.largest)} px.` : ""}
+        ${d.trigger_guess ? `Most captions start with <b>${escapeHtml(d.trigger_guess)}</b>: that looks like its trigger word.` : ""}
+        ${d.warning ? `<div class="warn">${escapeHtml(d.warning)}</div>` : ""}
+        ${d.rows < 15 ? `<div class="warn">That's few. A character wants 20-40 varied pictures, a style 30 or more.</div>` : ""}
+        ${d.unusable ? `<div class="warn">${num(d.unusable)} couldn't be used:
+          <ul>${d.unusable_shown.map(b => `<li>${escapeHtml(b.why)}</li>`).join("")}</ul></div>` : ""}</div>`;
+}
+
+async function addPictureDataset(p, name, note) {
+    const f = $(p + "File").files[0], path = $(p + "Path").value.trim();
+    const need = [!name && "a name", !f && !path && "a zip or a folder"].filter(Boolean);
+    if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
+    const fd = new FormData();
+    fd.append("name", name); fd.append("note", note);
+    if (f) fd.append("file", f); else fd.append("path", path);
+    $(p + "Found").innerHTML = `<div class="muted">Reading the pictures…</div>`;
+    let body;
+    try { body = await call("/api/datasets/images", { method: "POST", body: fd }); }
+    catch (e) { $(p + "Found").innerHTML = `<div class="err">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
+    const d = body.dataset;
+    $(p + "Found").innerHTML = pictureReport(d);
+    L.pick.data = d.id;
+    $(p + "Name").value = ""; $(p + "File").value = ""; $(p + "Note").value = ""; $(p + "Path").value = "";
+    await loadOverview();
+    if (p === "im") { L.selDs = d.id; await loadDatasets(); } else { await loadNew(); fillAdvanced(); renderNew(); }
+}
+
+// ── the walkthrough in picture mode ──
+function renderNewPictures(ds) {
+    const o = L.overview, im = o.image, video = ds.use === "video";
+    if (L.advMode !== "pictures-" + ds.use) fillAdvanced();
+    if (!L.pick.loraKind) L.pick.loraKind = "character";
+    const kinds = im.kinds, k = kinds[L.pick.loraKind];
+    if (L.picTriggerFor !== ds.id) { L.picTriggerFor = ds.id; L.picTrigger = ds.trigger_guess || ""; }
+    $("picKind").innerHTML = `<div class="pic-kind">
+        <div class="step-h sub">What kind of LoRA?
+            <span class="tip" title="The same training either way. What changes is the advice about captions: a LoRA learns whatever its captions DON'T explain.">?</span></div>
+        <div class="cards three">${Object.entries(kinds).map(([id, v]) => `<button class="card ${L.pick.loraKind === id ? "on" : ""}" onclick="L.pick.loraKind='${id}'; renderNew()">
+            <div class="c-t">${escapeHtml(v.name)}</div><div class="c-s">${escapeHtml(v.say)}</div></button>`).join("")}</div>
+        <div class="kind-say"><b>Captions:</b> ${escapeHtml(k.captions)} <span class="muted">${escapeHtml(k.how_many)}</span></div>
+        <div class="row"><label class="trig"><span class="muted small">Trigger word</span>
+            <input id="picTrigger" placeholder="a made-up word, e.g. wr3n" value="${escapeHtml(L.picTrigger || "")}" oninput="L.picTrigger=this.value; renderGoPictures()" /></label>
+            <span class="tip" title="A word the model doesn't know yet, used in your prompts to call this up. Captions that don't have it get it put in front. Leave it empty and the LoRA is always on when loaded.">?</span>
+            ${ds.uncaptioned ? `<span class="warn small">${num(ds.uncaptioned)} of ${num(ds.rows)} have no caption yet.
+                <button class="btn ghost small-btn" onclick="L.selDs='${ds.id}'; switchTab('datasets')">Caption them first</button></span>` : ""}
+        </div></div>`;
+    $("testRow").hidden = true; $("quantRow").hidden = true;
+    $("outHead").innerHTML = `<span class="num">5</span> What should come out?
+        <span class="muted small">a LoRA (.safetensors) for ComfyUI, a checkpoint every ${num(collectAdvancedPictures({}).save_every || im.defaults.save_every)} steps, and the sample grid to pick one by eye</span>`;
+    const models = im.models.filter(m => m.modality === (video ? "video" : "image"));
+    if (L.pick.model && !models.some(m => m.id === L.pick.model)) delete L.pick.model;
+    $("pickModel").innerHTML = models.map(m => card("model", m.id, `${escapeHtml(m.name)} ${m.house ? `<span class="chip rec">on this box</span>` : ""}`,
+        escapeHtml(m.say || ""), (m.fits === false ? `<span class="warn">may not fit here (~${m.need_gb} GB)</span>` : m.fits ? `<span class="fits">fits here</span>` : "") +
+        (m.gated ? `<span class="${o.hf_login.found ? "fits" : "warn"}">${o.hf_login.found ? "gated: accept its licence on Hugging Face" : "gated: needs a login"}</span>` : ""))).join("");
+    $("modelOther").placeholder = "owner/model-name, or a file on this box (say its family in Advanced)";
+    const ready = b => !!(b.image && b.image.ready);
+    if (L.pick.where && !ready(o.backends.find(b => b.name === L.pick.where) || {})) delete L.pick.where;
+    if (!L.pick.where) { const r = o.backends.find(ready); if (r) L.pick.where = r.name; }
+    $("pickWhere").innerHTML = o.backends.map(b => card("where", b.name, escapeHtml(b.label),
+        escapeHtml((b.image || {}).say || "can't train pictures"), `<span class="cost">${escapeHtml(b.cost || "")}</span>`, !ready(b))).join("");
+    $("pickEffort").innerHTML = Object.entries(video ? im.video_effort : im.effort).map(([kk, v]) =>
+        card("effort", kk, kk[0].toUpperCase() + kk.slice(1), escapeHtml(v.say))).join("");
+    renderGoPictures();
+}
+function renderGoPictures() {
+    const o = L.overview, ds = pickedDs();
+    if (!ds) return;
+    const model = $("modelOther").value.trim() || L.pick.model;
+    const m = o.image.models.find(x => x.id === model);
+    const where = o.backends.find(b => b.name === L.pick.where);
+    const trig = ($("picTrigger") || {}).value || "";
+    const missing = [!model && "a model", !(where && where.image && where.image.ready) && "where to train"].filter(Boolean);
+    const kind = o.image.kinds[L.pick.loraKind || "character"].name.toLowerCase();
+    $("goSummary").innerHTML = missing.length ? `Still needed: ${missing.join(", ")}.`
+        : `Teach <b>${escapeHtml(m ? m.name : model.split("/").pop())}</b> ${escapeHtml(kind)} from the <b>${num(ds.rows)}</b> ${unitOf(ds)} in <b>${escapeHtml(ds.name)}</b>` +
+          (trig ? `, called up by <b>${escapeHtml(trig)}</b>` : `, always on (no trigger word)`) +
+          `, on <b>${escapeHtml(where.label)}</b>, ${escapeHtml(L.pick.effort)} effort. It draws the samples before it learns anything, then every few hundred steps.`;
+    $("goBtn").disabled = missing.length > 0;
+}
+function fillAdvancedPictures(values = {}) {
+    const im = L.overview.image, ds = pickedDs(), video = !!ds && ds.use === "video";
+    const lvl = (video ? im.video_effort : im.effort)[L.pick.effort || "normal"] || im.effort.normal;
+    const d = im.defaults;
+    const dflt = { steps: lvl.steps, learning_rate: lvl.learning_rate, lora_rank: lvl.lora_rank, save_every: d.save_every,
+                   batch_size: d.batch_size, caption_dropout: d.caption_dropout, sample_seed: d.sample_seed,
+                   resolution: video ? "480" : d.resolution.join(", ") };
+    const same = (L.advMode || "").startsWith("pictures-");
+    L.advMode = "pictures-" + (ds ? ds.use : "image");
+    const typed = {};
+    if (same) document.querySelectorAll("[data-adv]").forEach(i => { if (i.value.trim()) typed[i.dataset.adv] = i.value.trim(); });
+    const prompts = same && $("advPrompts") ? $("advPrompts").value : "";
+    $("advGrid").innerHTML = Object.entries(dflt).map(([k, v]) => `<label><span>${PIC_ADV[k][0]} <em>${PIC_ADV[k][1]}</em></span>
+        <input data-adv="${k}" placeholder="${escapeHtml(String(v))}" value="${escapeHtml(values[k] ?? typed[k] ?? "")}" /></label>`).join("") +
+        `<label class="wide"><span>The model's family <em>arch</em></span><input data-adv="arch" placeholder="from the model you picked (krea2, flux, sdxl, wan22_14b…)" value="${escapeHtml(values.arch || typed.arch || "")}" /></label>`;
+    $("advExtras").innerHTML = `<label class="wide prompts"><span>What the sample grid draws <em>one prompt a line; empty = the kind's own scenes and two of your captions</em></span>
+        <textarea id="advPrompts" rows="4" placeholder="wr3n, sitting in a cafe holding a coffee cup, window light">${escapeHtml(values.sample_prompts || prompts)}</textarea></label>`;
+}
+function collectAdvancedPictures(adv) {
+    const out = {};
+    document.querySelectorAll("[data-adv]").forEach(i => {
+        const k = i.dataset.adv, v = i.value.trim();
+        if (!v || !(k in PIC_ADV || k === "arch")) return;
+        out[k] = k === "resolution" ? v.split(/[ ,]+/).filter(Boolean).map(Number) : k === "arch" ? v : Number(v);
+    });
+    const pr = $("advPrompts") ? $("advPrompts").value.split("\n").map(x => x.trim()).filter(Boolean) : [];
+    if (pr.length) out.sample_prompts = pr;
+    if (out.save_every) out.sample_every = out.save_every;
+    return { ...adv, ...out };
+}
+
+// ── a picture run's page: the sample grid is the exam ──
+function gridSig(grid) { return grid ? Object.entries(grid.steps || {}).map(([k, v]) => `${k}:${v.length}`).join(",") : ""; }
+function gridHtml(j) {
+    const g = j.grid;
+    if (!g || !Object.keys(g.steps || {}).length) return `<div class="muted small">The sample grid appears here: first what the model draws before it learns anything, then every ${num((j.spec.params || {}).sample_every || 250)} steps.</div>`;
+    const steps = Object.keys(g.steps).map(Number).sort((a, b) => a - b);
+    const cell = (step, i) => {
+        const f = (g.steps[String(step)] || []).find(x => x.split("/").pop().startsWith(String(i).padStart(2, "0") + "."));
+        return f ? `<td><button class="gcell" onclick="bigSample('${j.id}', '${escapeHtml(f)}', ${i}, ${step})">${thumb(outUrl(j.id, f), "gimg", f.endsWith(".mp4"))}</button></td>` : `<td class="gempty"></td>`;
+    };
+    return `<div class="gscroll"><table class="pgrid"><tr><th></th>${steps.map(s => `<th>${s === 0 ? "before" : `step ${num(s)}`}</th>`).join("")}</tr>
+        ${g.prompts.map((p, i) => `<tr><th class="gp" title="${escapeHtml(p)}">${escapeHtml(p.length > 70 ? p.slice(0, 70) + "…" : p)}</th>${steps.map(s => cell(s, i)).join("")}</tr>`).join("")}</table></div>
+        <div class="muted small">Same prompt and seed along each row, so the only thing changing across is what it's learned. The first column is the
+        model untrained: the one to beat. Earlier checkpoints bend more; later ones are more faithful. Every one of them is kept.</div>`;
+}
+async function bigSample(job, path, i, step) {
+    const p = ((L.job || {}).grid || {}).prompts || [];
+    openModal(`${step === 0 ? "Before training" : `Step ${num(step)}`}: sample ${i + 1}`,
+              `<div class="bigpic">${path.endsWith(".mp4") ? `<video controls autoplay loop data-src="${escapeHtml(outUrl(job, path))}"></video>` : `<img data-src="${escapeHtml(outUrl(job, path))}" alt="" />`}</div>
+               <p class="muted">${escapeHtml(p[i] || "")}</p>`, "", `sample:${job}`);
+    hydrateImgs($("modalBody"));
+}
+function renderImageJob(j) {
+    const st = j.status || {}, sp = j.spec || {}, p = sp.params || {};
+    const live = LIVE.includes(st.state);
+    let line = st.message || "";
+    if (st.stage === "train" && st.state === "running" && st.step && st.total && /^learning/.test(st.message || "")) {
+        line = `Learning: step ${num(st.step)} of ${num(st.total)}` + (st.eta_s ? ` · about ${dur(st.eta_s)} left` : "") +
+               (st.s_per_step ? ` · ${Number(st.s_per_step).toFixed(1)} s a step` : "");
+    }
+    if (st.state === "done") line = `Done in ${dur((st.ended_at || 0) - (st.started_at || 0))}. Pick a checkpoint from the grid; the LoRA and every checkpoint are below.`;
+    const where = (L.overview.backends.find(b => b.name === sp.backend) || {}).label || sp.backend;
+    const elapsed = st.started_at ? ((st.ended_at || Date.now() / 1000) - st.started_at) : null;
+    const kinds = (L.overview.image || {}).kinds || {};
+    const facts = [
+        ["Started from", sp.base_model + (sp.arch ? ` (${sp.arch})` : "")],
+        ["Learning", `${sp.dataset}` + (st.rows_train ? ` · ${num(st.rows_train)} ${p.modality === "video" ? "clips" : "pictures"}` : "")],
+        ["Kind", ((kinds[p.lora_kind] || {}).name || p.lora_kind || "-") + (p.trigger ? ` · trigger ${p.trigger}` : " · no trigger")],
+        ["Where", where], ["How hard", `${sp.effort} · ${num(p.steps)} steps, rank ${p.lora_rank}, learning rate ${p.learning_rate}`],
+        ["Time", elapsed ? dur(elapsed) : "-"],
+    ];
+    if (st.loss != null) facts.push(["Mistakes now", `${Number(st.loss).toFixed(3)} (noisy for pictures: trust the grid, not this)`]);
+    if ((st.checkpoints || []).length) facts.push(["Checkpoints", st.checkpoints.map(num).join(", ")]);
+    const logLines = j.log || [];
+    const host = $("jobDetail");
+    const same = L.job && L.job.id === j.id;
+    const keep = {};
+    let logAt = null, oldGrid = null;
+    if (same) {
+        host.querySelectorAll("details[data-k]").forEach(d => { keep[d.dataset.k] = d.open; });
+        const pre = host.querySelector(".logbox pre");
+        if (pre) logAt = { top: pre.scrollTop, bottom: pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24 };
+        oldGrid = host.querySelector("#picGrid");
+    }
+    L.job = j;
+    const isOpen = (k, dflt) => (k in keep ? keep[k] : dflt);
+    const op = (k, dflt = false) => (isOpen(k, dflt) ? "open" : "");
+    const sig = gridSig(j.grid);
+    host.innerHTML = `
+        <div class="jd-head">
+            <div><h2>${escapeHtml(sp.name)}</h2><div class="muted small">${escapeHtml(j.id)} · a ${p.modality === "video" ? "video" : "picture"} LoRA${st.fake ? " · fake run" : ""}</div></div>
+            <div class="jd-actions">${stateChip(st)}
+                ${dl("config", j.id, "Export config", "", "btn ghost")}
+                ${live ? `<button class="btn danger" onclick="stopJob('${j.id}')" ${j.stop_requested ? "disabled" : ""}>${j.stop_requested ? "Stopping…" : "Stop"}</button>`
+                       : `<button class="btn ghost" onclick="forgetJob('${j.id}')">Forget</button>`}
+            </div>
+        </div>
+        ${stageTrack(st)}
+        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        ${st.warning ? `<div class="warnbox">${escapeHtml(st.warning)}</div>` : ""}
+        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="two">
+            <div class="panel clickable" onclick="bigChart()" title="Make it bigger">${lossChart(j.metrics || [])}
+                <span class="zoom" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/>
+                <path d="M15.5 15.5 21 21M10.5 7.5v6M7.5 10.5h6"/></svg></span></div>
+            <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join("")}</dl>
+        </div>
+        <details class="says" data-k="grid" ${op("grid", true)}><summary class="h3row"><h3>What it draws</h3>
+            <span class="muted small">the sample grid: your eyes are the exam</span></summary>
+            <div id="picGrid" data-sig="${escapeHtml(sig)}">${gridHtml(j)}</div></details>
+        ${madeHtml(j, op)}
+        <div class="h3row logrow"><h3>The log</h3><span class="muted small">${num(logLines.length)} lines${live ? ", still writing" : ""}</span>
+            <span class="grow"></span>${logLines.length ? dl("log", j.id, "Download the whole log", "", "btn ghost small-btn") : ""}</div>
+        <details class="logbox" data-k="log" ${op("log", st.state === "failed")}><summary>${isOpen("log", st.state === "failed") ? "Hide it" : "Show it"}</summary>
+            <pre>${logHtml(logLines)}</pre></details>`;
+    if (oldGrid && oldGrid.dataset.sig === sig) host.querySelector("#picGrid").replaceWith(oldGrid);
+    else hydrateImgs(host.querySelector("#picGrid"));
+    const box = host.querySelector(".logbox");
+    box.querySelector("summary").addEventListener("click", () => setTimeout(() => {
+        box.querySelector("summary").textContent = box.open ? "Hide it" : "Show it";
+        if (box.open) { const pre = box.querySelector("pre"); pre.scrollTop = pre.scrollHeight; }
+    }, 0));
+    const pre = box.querySelector("pre");
+    if (!logAt || logAt.bottom) pre.scrollTop = pre.scrollHeight;
+    else pre.scrollTop = logAt.top;
+    if (L.modal === `chart:${j.id}`) $("modalBody").innerHTML = lossChart(j.metrics || [], true);
+}
+function madeLoraHtml(j, op) {
+    const all = j.artifacts || [];
+    const link = a => dl("out", j.id, escapeHtml(a.path.split("/").pop()), a.path);
+    const main = all.filter(a => a.path.endsWith(".safetensors") && !a.path.includes("/"));
+    const ck = all.filter(a => a.path.startsWith("checkpoints/"));
+    const rest = all.filter(a => !a.path.includes("/") && !a.path.endsWith(".safetensors"));
+    if (!main.length && !ck.length) return "";
+    const size = ck.reduce((n, a) => n + a.bytes, 0);
+    return `<h3>What it made</h3>
+        ${main.map(a => `<div class="made-main"><div><div class="mm-t">Your LoRA</div>${link(a)}
+            <div class="muted small">One file. Into ComfyUI/models/loras/, then a Load LoRA node, strength 1.0 to start. HOW-TO-USE.txt has the rest.</div></div>
+            <span class="mm-size">${human(a.bytes)}</span></div>`).join("")}
+        ${ck.length ? `<details class="made-group" data-k="made-ck" ${op("made-ck")}><summary><b>Every checkpoint</b> <span class="muted">${human(size)} ·
+            ${num(ck.length)} of them; the grid shows what each one draws</span></summary>
+            <ul class="files">${ck.map(a => `<li>${link(a)}<span>${human(a.bytes)}</span></li>`).join("")}</ul></details>` : ""}
+        ${rest.length ? `<ul class="files">${rest.map(a => `<li>${link(a)}<span>${human(a.bytes)}</span></li>`).join("")}</ul>` : ""}`;
+}
+
+// ── the caption helper's run page ──
+function renderCaptionJob(j) {
+    const st = j.status || {}, sp = j.spec || {}, p = sp.params || {};
+    const live = LIVE.includes(st.state);
+    const caps = j.captions || [];
+    let line = st.message || "";
+    if (st.state === "done") line = `${num(caps.length)} captions written in ${dur((st.ended_at || 0) - (st.started_at || 0))}. Read them, then use them; fix any by hand in the dataset after.`;
+    const host = $("jobDetail");
+    const same = L.job && L.job.id === j.id;
+    const keep = {};
+    if (same) host.querySelectorAll("details[data-k]").forEach(d => { keep[d.dataset.k] = d.open; });
+    const old = same ? host.querySelector("#capList") : null;
+    const used = same ? ($("capUsed") || {}).innerHTML || "" : "";
+    L.job = j;
+    const isOpen = (k, dflt) => (k in keep ? keep[k] : dflt);
+    const sig = String(caps.length);
+    const logLines = j.log || [];
+    const kinds = (L.overview.image || {}).kinds || {};
+    host.innerHTML = `
+        <div class="jd-head">
+            <div><h2>${escapeHtml(sp.name)}</h2><div class="muted small">${escapeHtml(j.id)} · the caption helper${st.fake ? " · fake run" : ""}</div></div>
+            <div class="jd-actions">${stateChip(st)}
+                ${caps.length && !live ? `<button class="btn primary" id="capUse" ${used ? "disabled" : ""} onclick="useCaptions('${j.id}', '${escapeHtml(sp.dataset)}')">Use these captions</button>` : ""}
+                ${live ? `<button class="btn danger" onclick="stopJob('${j.id}')" ${j.stop_requested ? "disabled" : ""}>${j.stop_requested ? "Stopping…" : "Stop"}</button>`
+                       : `<button class="btn ghost" onclick="forgetJob('${j.id}')">Forget</button>`}
+            </div>
+        </div>
+        ${stageTrack(st)}
+        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        <div id="capUsed">${used}</div>
+        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <dl class="facts"><dt>Looked with</dt><dd>${escapeHtml(sp.base_model)}</dd><dt>For</dt><dd>${escapeHtml(sp.dataset)} · ${escapeHtml((kinds[p.lora_kind] || {}).name || p.lora_kind || "")}${p.trigger ? ` · trigger ${escapeHtml(p.trigger)}` : ""}</dd>
+            <dt>Which</dt><dd>${p.overwrite ? "every picture, written again" : "only the ones with no caption"}</dd></dl>
+        <div id="capList" data-sig="${sig}" class="pics">${caps.map(c => `<div class="pic"><div class="pic-img">${thumb(mediaUrl(sp.dataset, c.media), "thumb", c.media.endsWith(".mp4"))}</div>
+            <div class="pic-cap"><div>${escapeHtml(c.caption)}</div>${c.before ? `<div class="muted small">before: ${escapeHtml(c.before)}</div>` : ""}</div></div>`).join("")
+            || `<div class="muted small">The captions appear here as it writes them.</div>`}</div>
+        <div class="h3row logrow"><h3>The log</h3><span class="grow"></span></div>
+        <details class="logbox" data-k="log" ${isOpen("log", st.state === "failed") ? "open" : ""}><summary>Show it</summary><pre>${logHtml(logLines)}</pre></details>`;
+    if (old && old.dataset.sig === sig) host.querySelector("#capList").replaceWith(old);
+    else hydrateImgs(host.querySelector("#capList"));
+}
+async function useCaptions(job, ds) {
+    const b = $("capUse");
+    if (b) b.disabled = true;
+    try {
+        const r = await call(`/api/datasets/${ds}/captions/from/${job}`, { method: "POST", body: "{}" });
+        $("capUsed").innerHTML = `<div class="found">${num(r.changed)} caption${r.changed === 1 ? "" : "s"} put into <b>${escapeHtml(ds)}</b>` +
+            `${r.dataset.uncaptioned ? `; ${num(r.dataset.uncaptioned)} still have none` : "; every picture has one now"}.
+            <button class="btn ghost small-btn" onclick="L.selDs='${escapeHtml(ds)}'; switchTab('datasets')">Read them in the dataset</button></div>`;
+        loadOverview();
+    } catch (e) { err(e.message); if (b) b.disabled = false; }
+}
+
+// ── a picture dataset's page: every picture with its caption, editable ──
+const PIC_PAGE = 24;
+async function showPictureDataset(d, offset = 0) {
+    L.selDs = d.id;
+    let r;
+    try { r = await call(`/api/datasets/${d.id}/rows?offset=${offset}&limit=${PIC_PAGE}`); } catch (e) { err(e.message); return; }
+    L.picRows = Object.fromEntries(r.rows.map(x => [x.media, x.caption || ""]));
+    L.picDs = d;
+    const o = L.overview, im = o.image || {}, pr = (o.backends || []).find(b => b.image && b.image.captions);
+    const last = Math.min(r.total, offset + r.rows.length);
+    const pager = `<div class="pager">
+        <button class="btn ghost small-btn" ${offset <= 0 ? "disabled" : ""} onclick="showPictureDataset(L.picDs, ${Math.max(0, offset - PIC_PAGE)})">← Earlier</button>
+        <span class="muted small">${num(offset + 1)}-${num(last)} of ${num(r.total)}</span>
+        <button class="btn ghost small-btn" ${last >= r.total ? "disabled" : ""} onclick="showPictureDataset(L.picDs, ${offset + PIC_PAGE})">Later →</button></div>`;
+    const kinds = im.kinds || {};
+    const noBox = ((o.backends || []).find(b => b.name === "local") || {}).image;
+    $("dsDetail").innerHTML = `<div class="jd-head"><div><h2>${escapeHtml(d.name)}</h2>
+        <div class="muted small">${escapeHtml(d.source || "")}</div></div>
+        <div class="jd-actions">${dl("dataset", d.id, "Download the captions", "", "btn ghost")}
+            <button class="btn ghost" onclick="dropDataset('${d.id}')">Delete</button></div></div>
+        ${d.note ? `<p class="ds-note">${escapeHtml(d.note)}</p>` : ""}
+        ${pictureReport(d)}
+        <details class="caphelp" ${d.uncaptioned ? "open" : ""}><summary><b>The caption helper</b> <span class="muted small">a vision model writes the captions; you read and fix them</span></summary>
+            ${pr ? `<div class="adv-grid">
+                <label><span>Kind of LoRA</span><select id="chKind" onchange="$('chSubjRow').hidden = this.value !== 'thing'">${Object.entries(kinds).map(([k, v]) => `<option value="${k}">${escapeHtml(v.name)}</option>`).join("")}</select></label>
+                <label><span>Trigger word</span><input id="chTrig" value="${escapeHtml(d.trigger_guess || "")}" placeholder="e.g. wr3n" /></label>
+                <label><span>Looks with</span><select id="chModel">${captionerOptions()}</select></label>
+                <label id="chSubjRow" hidden><span>The thing, in a few words</span><input id="chSubj" placeholder="e.g. the green cable-knit sweater" /></label>
+                <label class="check wide"><input type="checkbox" id="chOver" /> <span>write them all again (the old caption shows beside each new one)</span></label>
+              </div>
+              <div class="add-go"><button class="btn" onclick="startCaptions('${d.id}')">Write the captions</button>
+              <span class="muted small">It runs like a training, on ${escapeHtml(pr.label)}; a model that isn't here yet is downloaded first.</span></div>
+              <details class="cap-more"><summary>Captioning models</summary><div class="cap-models">${captionersHtml()}</div></details>`
+            : `<div class="muted small">No box here can run it: ${escapeHtml(noBox ? noBox.say : "no picture training environment")}</div>`}
+        </details>
+        <div class="h3row"><h3>Every picture</h3><span class="grow"></span>
+            <button class="btn small-btn" id="capSave" onclick="saveCaptions('${d.id}')" disabled>Save captions</button></div>
+        ${pager}
+        <div class="pics" id="dsPics">${r.rows.map(x => `<div class="pic"><div class="pic-img">${thumb(mediaUrl(d.id, x.media), "thumb", x.type === "video")}
+            <div class="muted small">${escapeHtml(x.src || x.media.split("/").pop())}${x.w ? ` · ${x.w}×${x.h}` : ""}</div></div>
+            <textarea class="pic-edit ${x.caption ? "" : "bare"}" data-media="${escapeHtml(x.media)}" rows="5" placeholder="no caption yet"
+                oninput="$('capSave').disabled = false; this.classList.toggle('changed', this.value !== L.picRows[this.dataset.media])">${escapeHtml(x.caption || "")}</textarea></div>`).join("")}</div>
+        ${pager}`;
+    document.querySelectorAll("#dsList .job-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === d.id));
+    hydrateImgs($("dsPics"));
+    watchFetches();
+}
+async function saveCaptions(ds) {
+    const caps = {};
+    document.querySelectorAll("#dsPics textarea[data-media]").forEach(t => { if (t.value !== L.picRows[t.dataset.media]) caps[t.dataset.media] = t.value; });
+    if (!Object.keys(caps).length) return;
+    try {
+        const r = await call(`/api/datasets/${ds}/captions`, { method: "PUT", body: JSON.stringify({ captions: caps }) });
+        for (const [k, v] of Object.entries(caps)) L.picRows[k] = v.replace(/\s+/g, " ").trim();
+        document.querySelectorAll("#dsPics textarea.changed").forEach(t => { t.classList.remove("changed"); t.classList.toggle("bare", !t.value.trim()); });
+        $("capSave").disabled = true;
+        const i = L.datasets.findIndex(x => x.id === ds);
+        if (i >= 0) L.datasets[i] = r.dataset;
+        L.picDs = r.dataset;
+        loadOverview();
+    } catch (e) { err(`Couldn't save them: ${e.message}`); }
+}
+async function startCaptions(ds) {
+    const where = (L.overview.backends || []).find(b => b.image && b.image.captions);
+    const body = { dataset: ds, kind: "caption", base_model: $("chModel").value, backend: where ? where.name : "local",
+                   lora_kind: $("chKind").value, trigger: $("chTrig").value.trim(), subject: $("chSubj").value.trim(),
+                   overwrite: $("chOver").checked };
+    try {
+        const r = await call("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+        L.sel = r.id;
+        switchTab("trainings");
+    } catch (e) { err(`Couldn't start the helper: ${e.message}`); }
+}
+
+// ── the captioning models: what's on the list, and adding one ────────────────
+// One panel, shown in the caption helper and on Config. Adding checks first
+// and says why not; nothing is downloaded until the check passes.
+function captioners() { return ((L.overview || {}).image || {}).captioners || []; }
+function captionerOptions() {
+    return captioners().map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}${c.on_box ? "" : c.fetching ? " (downloading)" : " (not here yet)"}</option>`).join("");
+}
+function captionerRows() {
+    return captioners().map(c => {
+        const f = c.fetching;
+        const where = c.on_box ? `<span class="chip rec">on this box</span>`
+            : f ? `<span class="chip soon">downloading${f.total_bytes ? ` ${Math.round(100 * (f.got_bytes || 0) / f.total_bytes)}%` : ""}</span>` : `<span class="chip">not here yet</span>`;
+        return `<div class="cm-row"><div class="cm-what"><div><b>${escapeHtml(c.name)}</b> ${where}</div>
+            <div class="muted small">${escapeHtml(c.id)}${c.gb ? ` · ${c.gb} GB` : ""}${c.say ? ` · ${escapeHtml(c.say)}` : ""}</div></div>
+            ${!c.on_box && !f ? `<button class="btn ghost small-btn" data-id="${escapeHtml(c.id)}" onclick="getCaptioner(this)">Download</button>` : ""}
+            ${c.from === "yours" && !f ? `<button class="btn ghost small-btn" data-id="${escapeHtml(c.id)}" onclick="dropCaptioner(this)">Remove</button>` : ""}</div>`;
+    }).join("");
+}
+function captionersHtml() {
+    return `<div class="cm-rows">${captionerRows()}</div>
+        <div class="cm-add"><input class="cm-id" spellcheck="false" placeholder="owner/model-name, its Hugging Face page, or a folder on this box"
+            onkeydown="if (event.key === 'Enter') checkCaptioner(this)" />
+            <button class="btn small-btn" onclick="checkCaptioner(this)">Check it</button></div>
+        <div class="cm-said"></div>
+        <div class="muted small">Any vision model that can be given instructions. It's checked before anything downloads.
+            <a href="https://huggingface.co/models?pipeline_tag=image-text-to-text&sort=trending" target="_blank" rel="noopener">Browse them on Hugging Face</a></div>`;
+}
+function captionersCard() {
+    const ok = ((L.overview.backends || []).find(b => b.name === "local") || {}).image || {};
+    return ok.captions ? `<div class="box-card ok"><div class="bc-h"><span class="dot"></span>Captioning models</div>
+        <p>What the caption helper looks at pictures with.</p><div class="cap-models">${captionersHtml()}</div></div>` : "";
+}
+// the lists and the picker, in place: what's typed in a box stays typed
+async function refreshCaptioners() {
+    await loadOverview();
+    document.querySelectorAll(".cap-models .cm-rows").forEach(e => { e.innerHTML = captionerRows(); });
+    const sel = $("chModel");
+    if (sel) {
+        const was = sel.value;
+        sel.innerHTML = captionerOptions();
+        if (captioners().some(c => c.id === was)) sel.value = was;
+    }
+    watchFetches();
+}
+function watchFetches() {
+    clearTimeout(L.fetchTimer);
+    if (!captioners().some(c => c.fetching)) return;
+    L.fetchTimer = setTimeout(() => {
+        const seen = ["box", "datasets"].some(id => $(id).classList.contains("active"));
+        (seen ? refreshCaptioners().catch(() => {}) : Promise.resolve()).then(() => { if (!seen) watchFetches(); });
+    }, 4000);
+}
+async function checkCaptioner(el) {
+    const box = el.closest(".cap-models"), id = box.querySelector(".cm-id").value.trim(), said = box.querySelector(".cm-said");
+    if (!id) return;
+    said.innerHTML = `<div class="muted">Asking about it…</div>`;
+    let r;
+    try { r = await call("/api/captioners/check", { method: "POST", body: JSON.stringify({ id }) }); }
+    catch (e) { said.innerHTML = `<div class="err">${escapeHtml(e.message)}</div>`; return; }
+    if (!r.ok) { said.innerHTML = `<div class="warnbox"><b>${escapeHtml(r.id)}</b> won't work: ${escapeHtml(r.why)}.</div>`; return; }
+    const have = captioners().find(c => c.id === r.id);
+    if (have) { said.innerHTML = `<div class="found"><b>${escapeHtml(r.id)}</b> is already on the list.</div>`; return; }
+    const local = /^([\/~]|[A-Za-z]:)/.test(r.id);
+    said.innerHTML = `<div class="found"><b>${escapeHtml(r.id)}</b> can do it${r.gb ? `: ${r.gb} GB` : ""}.
+        ${r.warnings.map(w => `<div class="warn">${escapeHtml(w)}</div>`).join("")}
+        <div class="add-go"><button class="btn primary small-btn" data-id="${escapeHtml(r.id)}" onclick="addCaptioner(this)">${local ? "Add it" : "Add and download"}</button></div></div>`;
+}
+async function addCaptioner(el) {
+    const box = el.closest(".cap-models"), said = box.querySelector(".cm-said");
+    el.disabled = true;
+    try {
+        const r = await call("/api/captioners", { method: "POST", body: JSON.stringify({ id: el.dataset.id }) });
+        box.querySelector(".cm-id").value = "";
+        said.innerHTML = `<div class="found"><b>${escapeHtml(r.captioner.name)}</b> is on the list${r.job ? ", and on its way: the download is under Trainings too" : ""}.</div>`;
+        await refreshCaptioners();
+        if ($("chModel")) $("chModel").value = r.captioner.id;
+    } catch (e) { said.innerHTML = `<div class="err">${escapeHtml(e.message)}</div>`; }
+}
+async function getCaptioner(el) {
+    el.disabled = true;
+    try { await call("/api/captioners/fetch", { method: "POST", body: JSON.stringify({ id: el.dataset.id }) }); await refreshCaptioners(); }
+    catch (e) { err(e.message); el.disabled = false; }
+}
+async function dropCaptioner(el) {
+    if (!confirm("Take it off the list? Its files stay on this box, in Hugging Face's folder.")) return;
+    try { await call(`/api/captioners/${el.dataset.id.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }); await refreshCaptioners(); }
+    catch (e) { err(e.message); }
+}
+function renderFetchJob(j) {
+    const st = j.status || {}, sp = j.spec || {}, live = LIVE.includes(st.state);
+    const host = $("jobDetail"), box = host.querySelector(".logbox"), open = L.job && L.job.id === j.id && box ? box.open : st.state === "failed";
+    L.job = j;
+    host.innerHTML = `
+        <div class="jd-head"><div><h2>${escapeHtml(sp.name)}</h2><div class="muted small">${escapeHtml(j.id)} · a download</div></div>
+            <div class="jd-actions">${st.state === "running" ? `<span class="state running">downloading</span>` : stateChip(st)}
+                ${live ? `<button class="btn danger" onclick="stopJob('${j.id}')" ${j.stop_requested ? "disabled" : ""}>${j.stop_requested ? "Stopping…" : "Stop"}</button>`
+                       : `<button class="btn ghost" onclick="forgetJob('${j.id}')">Forget</button>`}</div></div>
+        <div class="now ${st.state}">${escapeHtml(st.message || "")}</div>
+        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <dl class="facts"><dt>Model</dt><dd>${escapeHtml(sp.base_model)}</dd><dt>For</dt><dd>the caption helper</dd>
+            ${st.total_bytes ? `<dt>Size</dt><dd>${human(st.total_bytes)}</dd>` : ""}</dl>
+        <details class="logbox" ${open ? "open" : ""}><summary>The log</summary><pre>${logHtml(j.log || [])}</pre></details>`;
+}
+
+// last, so every constant above is set before the first render
 heartbeat();
 boot();

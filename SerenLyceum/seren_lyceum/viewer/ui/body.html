@@ -33,6 +33,7 @@
             <div class="row test-row" id="testRow"><span class="muted small">Test it on:</span>
                 <select id="testSel"></select>
                 <span class="tip" title="At the end it answers questions it never learned from, so you can read how it does. By default those are a random few of your examples, held back. Pick a dataset of your own questions and it is tested on exactly those instead, and learns from every example.">?</span></div>
+            <div id="picKind"></div>
             <details class="add-data" id="addDataBox">
                 <summary>Add a dataset</summary>
                 <div class="add-form">
@@ -41,6 +42,7 @@
                         <option value="learn">examples to learn from</option>
                         <option value="questions">questions to test with</option>
                         <option value="voice">voice clips, to learn a voice (a .zip)</option>
+                        <option value="pictures">pictures or video clips, for an image/video LoRA (a .zip or a folder)</option>
                     </select>
                     <input id="dsFile" type="file" accept=".jsonl,.json,.txt" />
                     <input id="dsPath" placeholder="or a folder on this box, e.g. /mnt/nvme/clips" hidden />
@@ -50,7 +52,9 @@
                     <span class="muted small">Examples: one per line (JSONL) - conversations, ShareGPT, instruction/output,
                     prompt/completion or plain text. Questions: one per line, as plain text or JSON, with the answer you
                     expect if you have one. Voice clips: WAVs and what each says, as a manifest.jsonl ({"audio", "text"}),
-                    an LJSpeech metadata.csv, or 001.wav beside 001.txt; get the audio however you like.</span></div>
+                    an LJSpeech metadata.csv, or 001.wav beside 001.txt; get the audio however you like. Pictures: PNG or JPG
+                    (MP4 for video), each with its caption beside it as 001.png + 001.txt; pictures with no caption are
+                    fine, the caption helper can write them.</span></div>
                 <div id="dsFound"></div>
                 <div id="fromHip"></div>
             </details>
@@ -114,6 +118,7 @@
                         <option value="learn">examples to learn from</option>
                         <option value="questions">questions to test with</option>
                         <option value="voice">voice clips, to learn a voice (a .zip)</option>
+                        <option value="pictures">pictures or video clips, for an image/video LoRA (a .zip or a folder)</option>
                     </select>
                     <input id="imFile" type="file" accept=".jsonl,.json,.txt" />
                     <input id="imPath" placeholder="or a folder on this box, e.g. /mnt/nvme/clips" hidden />
@@ -122,7 +127,8 @@
                 <div class="add-go"><button class="btn" id="imAdd">Add</button>
                     <span class="muted small">Examples: one per line (JSONL) - conversations, ShareGPT, instruction/output,
                     prompt/completion or plain text. Questions: one per line, as plain text or JSON, with the answer you
-                    expect if you have one.</span></div>
+                    expect if you have one. Pictures: PNG or JPG (MP4 for video), each with its caption beside it as
+                    001.png + 001.txt; missing captions are fine, the caption helper can write them.</span></div>
                 <div id="imFound"></div>
             </details>
             <div class="ds-list" id="dsList"><div class="empty">Loading…</div></div>

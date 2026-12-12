@@ -48,6 +48,8 @@ from .datasets import DatasetError, DatasetStore
 from .jobs import EFFORT, QUANTS, STAGES, JobSpec, JobStore
 from .runner import LIVE, Runner
 from . import voice as voice_mod
+from . import image as image_mod
+from . import captioners as cap_mod
 
 APP_VERSION = get_version(SERVICE, fallback=_fallback_version)
 ACCENT = "#a17056"      # pithos clay: the jar Diogenes lived in, outside the schools
@@ -82,6 +84,9 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
         app.state.jobs = JobStore(root)
         app.state.datasets = DatasetStore(root)
         app.state.backends = backends_mod.build(cfg)
+        app.state.captioners = cap_mod.Registry(cfg.captioners, root, cfg.local.hf_home)
+        for p in app.state.captioners.problems:
+            log.warning("[seren-lyceum] a captioner in the config was skipped: %s", p)
         app.state.links = Links()
         from .extras import Registry
         app.state.extras = Registry(cfg.extras, root)
@@ -145,6 +150,12 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
                 "recommended_quant": "Q5_K_M", "hf_login": hf.login(cfg.local.hf_home),
                 "voice": {"models": voice_mod.VOICE_MODELS, "effort": voice_mod.VOICE_EFFORT,
                           "defaults": voice_mod.VOICE_DEFAULTS, "routes": voice_mod.ROUTES},
+                "image": {"models": [{**m, "fits": (local_gb >= m["need_gb"]) if local_gb and m.get("need_gb") else None}
+                                     for m in image_mod.models(cfg.image_models)],
+                          "kinds": image_mod.LORA_KINDS, "effort": image_mod.IMAGE_EFFORT,
+                          "video_effort": image_mod.VIDEO_EFFORT, "defaults": image_mod.IMAGE_DEFAULTS,
+                          "captioners": await asyncio.to_thread(_captioners, request.app.state),
+                          "caption_defaults": image_mod.CAPTION_DEFAULTS},
                 "hippocampus": {"configured": bool(cfg.hippocampus.url)},
                 "extras": request.app.state.extras.describe(
                     next((d.get("check", {}).get("extras") for d in described if d["name"] == "local"), None)),
@@ -159,6 +170,9 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
             raise HTTPException(404, f"no backend named {name!r}")
         if hasattr(be, "check"):
             await asyncio.to_thread(be.check, True)
+        for also in ("check_voice", "check_image"):
+            if hasattr(be, also):
+                await asyncio.to_thread(getattr(be, also), True)
         return await asyncio.to_thread(be.describe)
 
     @app.put("/api/extras/{extra_id}")
@@ -170,6 +184,61 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
         except KeyError:
             raise HTTPException(404, f"no extra called {extra_id!r}")
         return {"ok": True, "id": extra_id, "on": bool(body.get("on"))}
+
+    # -- the caption helper's eyes (seren_lyceum.captioners) -------------------------
+    async def _check_captioner(st, body: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+        pic = await asyncio.to_thread(lambda: ((st.backends.get("local").describe() if st.backends.get("local") else {})
+                                               .get("image") or {}).get("check") or {})
+        try:
+            return await asyncio.to_thread(cap_mod.check, str(body.get("id") or ""), cfg.local.hf_home,
+                                           pic.get("vision_types"), pic.get("gpu_memory_gb"))
+        except cap_mod.CaptionerError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/captioners/check")
+    async def check_captioner(request: Request, body: dict[str, Any] = Body(...)):
+        """Could this model write captions here? Downloads nothing."""
+        return await _check_captioner(request.app.state, body)
+
+    @app.post("/api/captioners")
+    async def add_captioner(request: Request, body: dict[str, Any] = Body(...)):
+        """Check a vision model, put it on the caption helper's list, and
+        start its download (unless it is already here, or download: false)."""
+        st = request.app.state
+        rep = await _check_captioner(st, body)
+        if not rep["ok"]:
+            raise HTTPException(400, f"{rep['id']} can't write captions here: {rep['why']}")
+        try:
+            row = st.captioners.add(rep, str(body.get("name") or ""), str(body.get("say") or ""))
+        except cap_mod.CaptionerError as e:
+            raise HTTPException(400, str(e))
+        job = None
+        if body.get("download", True) and not cap_mod.on_box(rep["id"], cfg.local.hf_home):
+            job = _start_fetch(st, row)["id"]
+        return {"ok": True, "captioner": row, "job": job, "warnings": rep["warnings"]}
+
+    @app.post("/api/captioners/fetch")
+    async def fetch_captioner(request: Request, body: dict[str, Any] = Body(...)):
+        """Download one that is on the list and not on the box."""
+        st = request.app.state
+        row = st.captioners.get(str(body.get("id") or ""))
+        if row is None:
+            raise HTTPException(404, "that model isn't on the list; add it first")
+        if cap_mod.on_box(row["id"], cfg.local.hf_home):
+            raise HTTPException(409, "it's already on this box")
+        return _start_fetch(st, row)
+
+    @app.delete("/api/captioners/{model_id:path}")
+    async def remove_captioner(request: Request, model_id: str):
+        """Take one off the list. Its files stay in the Hugging Face cache."""
+        try:
+            request.app.state.captioners.remove(model_id)
+        except KeyError:
+            raise HTTPException(404, "that model isn't on the list")
+        except cap_mod.CaptionerError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
 
     @app.post("/api/hf-token")
     async def set_hf_token(body: dict[str, Any] = Body(...)):
@@ -315,6 +384,90 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
             raise HTTPException(400, str(e))
         return {"ok": True, "dataset": meta}
 
+    @app.post("/api/datasets/images")
+    async def add_image_dataset(request: Request, name: str = Form(...), note: str = Form(""),
+                                file: Optional[UploadFile] = File(None), path: str = Form("")):
+        """Pictures (or clips) and their captions: a zip of the folder, or the
+        path of a folder already on this box. Captions are optional here; the
+        caption helper can write the missing ones."""
+        import shutil
+        import tempfile
+        store = request.app.state.datasets
+        try:
+            if file is not None and file.filename:
+                tmp = Path(tempfile.mkdtemp(prefix="lyceum-pictures-"))
+                try:
+                    voice_mod.unzip_to(await file.read(), tmp / "in")
+                    meta = store.add_images(name, tmp / "in", source=file.filename, note=note)
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+            elif path.strip():
+                folder = Path(path.strip()).expanduser()
+                if not folder.is_dir():
+                    raise HTTPException(400, f"no folder at {folder} on this box")
+                meta = store.add_images(name, folder, source=str(folder), note=note)
+            else:
+                raise HTTPException(400, "give a zip of the pictures, or the path of their folder on this box")
+        except (DatasetError, ValueError) as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True, "dataset": meta}
+
+    @app.get("/api/datasets/{ds_id}/media/{name}")
+    async def dataset_media(request: Request, ds_id: str, name: str):
+        try:
+            d = request.app.state.datasets.dir(ds_id) / "media"
+        except KeyError:
+            raise HTTPException(404, f"no dataset {ds_id!r}")
+        target = (d / name).resolve()
+        if target.parent != d.resolve() or not target.is_file():
+            raise HTTPException(404, "no such picture")
+        return FileResponse(target)
+
+    @app.put("/api/datasets/{ds_id}/captions")
+    async def set_captions(request: Request, ds_id: str, body: dict[str, Any] = Body(...)):
+        """Write captions by hand: {"captions": {"media/00001-x.png": "..."}}."""
+        caps = body.get("captions")
+        if not isinstance(caps, dict) or not caps:
+            raise HTTPException(400, "give captions as {media: caption}")
+        try:
+            return {"ok": True, **request.app.state.datasets.set_captions(ds_id, {str(k): str(v) for k, v in caps.items()})}
+        except KeyError:
+            raise HTTPException(404, f"no dataset {ds_id!r}")
+        except DatasetError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/datasets/{ds_id}/captions/from/{job_id}")
+    async def captions_from_job(request: Request, ds_id: str, job_id: str, body: Optional[dict[str, Any]] = Body(None)):
+        """Put a caption helper run's captions into the dataset. What a person
+        wrote is kept unless the run was asked to write them all again, or
+        this call says overwrite. "only" picks some of them by media name."""
+        import json
+        st = request.app.state
+        try:
+            spec = st.jobs.spec(job_id)
+            out = st.jobs.dir(job_id) / "out" / "captions.jsonl"
+        except KeyError:
+            raise HTTPException(404, f"no run {job_id!r}")
+        if spec.kind != "caption" or spec.dataset != ds_id:
+            raise HTTPException(400, "that run didn't caption this dataset")
+        if not out.is_file():
+            raise HTTPException(409, "that run has written no captions yet")
+        body = body or {}
+        only = set(body.get("only") or [])
+        caps = {}
+        for raw in out.read_text(encoding="utf-8").splitlines():
+            if raw.strip():
+                row = json.loads(raw)
+                if not only or row["media"] in only:
+                    caps[row["media"]] = row["caption"]
+        overwrite = bool(body.get("overwrite", (spec.params or {}).get("overwrite")))
+        try:
+            return {"ok": True, **st.datasets.set_captions(ds_id, caps, keep_written=not overwrite)}
+        except KeyError:
+            raise HTTPException(404, f"no dataset {ds_id!r}")
+        except DatasetError as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/datasets/{ds_id}/audio/{name}")
     async def dataset_audio(request: Request, ds_id: str, name: str):
         try:
@@ -378,8 +531,15 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
         base = str(body.get("base_model") or "").strip()
         if not base:
             raise HTTPException(400, "pick a model to start from")
-        if st.datasets.get(ds_dir.name).get("use") == "voice":
+        use = st.datasets.get(ds_dir.name).get("use")
+        if use == "voice":
             return _start_voice(st, be, backend, base, ds_dir, body)
+        if use in ("image", "video"):
+            if str(body.get("kind") or "") == "caption":
+                return _start_caption(st, be, backend, base, ds_dir, body)
+            return _start_image(st, be, backend, base, ds_dir, body, cfg)
+        if str(body.get("kind") or "") in ("image", "caption"):
+            raise HTTPException(400, "a picture LoRA learns from a picture dataset; this one is text")
         if not be.describe().get("ready"):
             raise HTTPException(400, be.describe().get("say") or f"{backend} is not ready")
         test_dir = None
@@ -429,14 +589,25 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
             spec = j.spec(job_id)
         except KeyError:
             raise HTTPException(404, f"no training {job_id!r}")
+        import json
         samples = []
-        sp = j.dir(job_id) / "out" / "samples.jsonl"
+        out = j.dir(job_id) / "out"
+        sp = out / "samples.jsonl"
         if sp.is_file():
-            import json
             samples = [json.loads(x) for x in sp.read_text(encoding="utf-8").splitlines() if x.strip()]
+        extra: dict[str, Any] = {}
+        if spec.kind == "image" and (out / "samples.json").is_file():
+            try:      # the sample grid: prompts down the side, steps across (step 0 = before training)
+                extra["grid"] = json.loads((out / "samples.json").read_text(encoding="utf-8"))
+            except ValueError:
+                pass
+        if spec.kind == "caption" and (out / "captions.jsonl").is_file():
+            extra["captions"] = [json.loads(x) for x in (out / "captions.jsonl").read_text(encoding="utf-8").splitlines()
+                                 if x.strip()]
         return {"id": job_id, "spec": spec.__dict__, "status": j.status(job_id), "backend": j.backend(job_id),
                 "metrics": j.metrics(job_id), "log": j.log_tail(job_id, min(max(log_bytes, 2000), 400_000)),
-                "artifacts": j.artifacts(job_id), "samples": samples, "stop_requested": j.stop_requested(job_id)}
+                "artifacts": j.artifacts(job_id), "samples": samples, "stop_requested": j.stop_requested(job_id),
+                **extra}
 
     @app.post("/api/jobs/{job_id}/stop")
     async def stop_job(request: Request, job_id: str):
@@ -502,10 +673,108 @@ def _start_voice(st, be, backend: str, base: str, ds_dir: Path, body: dict[str, 
     return {"ok": True, "id": job_id}
 
 
+def _picture_ready(be, backend: str, what: str = "ready") -> dict[str, Any]:
+    pic = (be.describe().get("image") or {}) if hasattr(be, "describe") else {}
+    if not pic.get(what):
+        raise HTTPException(400, pic.get("say") or f"{backend} can't train pictures")
+    return pic
+
+
+def _start_image(st, be, backend: str, base: str, ds_dir: Path, body: dict[str, Any], cfg) -> dict[str, Any]:
+    """A picture LoRA (seren_lyceum.image): its own readiness, models, kinds
+    and numbers; ai-toolkit's model block is resolved here, from the house's
+    list and the built-ins, so the run carries it."""
+    _picture_ready(be, backend)
+    meta = st.datasets.get(ds_dir.name)
+    model = image_mod.find_model(base, cfg.image_models, str(body.get("arch") or ""))
+    if model is None:
+        raise HTTPException(400, f"{base} isn't a model this Lyceum knows; pick one, or say its family (arch: "
+                                 f"krea2, flux, qwen_image, sdxl, chroma, wan22_14b, ...)")
+    video = model["modality"] == "video"
+    if video != (meta.get("use") == "video"):
+        raise HTTPException(400, "a video model learns from clips and a picture model from pictures; "
+                                 f"this dataset is {meta.get('use')}s and {model['name']} is a {model['modality']} model")
+    if body.get("test_dataset"):
+        raise HTTPException(400, "a picture LoRA is tested by its sample grid, not a test set; leave it empty")
+    adv = dict(body.get("advanced") or {})
+    if "lora_kind" in body:
+        adv.setdefault("lora_kind", body["lora_kind"])
+    if "trigger" in body:
+        adv.setdefault("trigger", body["trigger"])
+    elif meta.get("trigger_guess"):
+        adv.setdefault("trigger", meta["trigger_guess"])
+    name = str(body.get("name") or "").strip() or f"{model['name']} LoRA from {ds_dir.name}"
+    spec = JobSpec(name=name, base_model=model.get("name_or_path") or model["id"], dataset=ds_dir.name,
+                   backend=backend, kind="image", arch=model["arch"], effort=str(body.get("effort") or "normal"),
+                   notes=str(body.get("notes") or ""),
+                   params={"modality": model["modality"], "model": dict(model.get("model") or {}),
+                           "use_on": model.get("use_on") or ""})
+    try:
+        spec.resolve(adv)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    job_id = st.jobs.create(spec, ds_dir, None)
+    return {"ok": True, "id": job_id}
+
+
+def _fetching(st) -> dict[str, dict[str, Any]]:
+    """The downloads under way: model -> its job."""
+    return {j["base_model"]: j for j in st.jobs.list()
+            if j.get("kind") == "fetch" and j["status"].get("state") in LIVE}
+
+
+def _captioners(st) -> list[dict[str, Any]]:
+    live = _fetching(st)
+    return [{**c, "fetching": ({"job": live[c["id"]]["id"], **{k: live[c["id"]]["status"].get(k)
+                                for k in ("got_bytes", "total_bytes")}} if c["id"] in live else None)}
+            for c in st.captioners.describe()]
+
+
+def _start_fetch(st, row: dict[str, Any]) -> dict[str, Any]:
+    """A download as a job on this box; one at a time per model."""
+    live = _fetching(st).get(row["id"])
+    if live:
+        return {"ok": True, "id": live["id"], "already": True}
+    be = st.backends.get("local")
+    if be is None:
+        raise HTTPException(400, "there is no training on this box to download it for")
+    _picture_ready(be, "this box", "captions")
+    spec = JobSpec(name=f"getting {row.get('name') or row['id']}", base_model=row["id"], dataset="", kind="fetch")
+    spec.resolve({"bytes": int(float(row.get("gb") or 0) * 1e9)})
+    return {"ok": True, "id": st.jobs.create(spec, None, None)}
+
+
+def _start_caption(st, be, backend: str, base: str, ds_dir: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """The caption helper on a picture dataset: any vision model with a chat
+    template (the suggestions are seren_lyceum.image.CAPTIONERS)."""
+    _picture_ready(be, backend, "captions")
+    if st.captioners.get(base) is None:
+        raise HTTPException(400, f"{base} isn't on the caption helper's list; add it first, so it can be checked")
+    meta = st.datasets.get(ds_dir.name)
+    adv = dict(body.get("advanced") or {})
+    for k in ("lora_kind", "trigger", "subject", "overwrite", "prompt"):
+        if k in body:
+            adv.setdefault(k, body[k])
+    if "trigger" not in adv and meta.get("trigger_guess"):
+        adv["trigger"] = meta["trigger_guess"]
+    name = str(body.get("name") or "").strip() or f"captions for {ds_dir.name}"
+    spec = JobSpec(name=name, base_model=base, dataset=ds_dir.name, backend=backend, kind="caption",
+                   notes=str(body.get("notes") or ""))
+    try:
+        spec.resolve(adv)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    if not spec.params.get("overwrite") and not meta.get("uncaptioned"):
+        raise HTTPException(400, "every picture already has a caption; switch on 'write them all again' to redo them")
+    job_id = st.jobs.create(spec, ds_dir, None)
+    return {"ok": True, "id": job_id}
+
+
 def _config_of(spec: JobSpec) -> dict[str, Any]:
     """A training's answers as a config a person can keep, share and import:
     the choices, and every number behind the effort level."""
-    return {"kind": "seren-lyceum-config", "version": 1, "training": spec.kind, "name": spec.name, "base_model": spec.base_model,
+    return {"kind": "seren-lyceum-config", "version": 1, "training": spec.kind, "arch": spec.arch,
+            "name": spec.name, "base_model": spec.base_model,
             "dataset": spec.dataset, "test_dataset": spec.test_dataset, "backend": spec.backend, "effort": spec.effort,
             "quant": (spec.export or {}).get("quant", "Q5_K_M"), "notes": spec.notes,
             "advanced": {**dict(spec.params or {}),

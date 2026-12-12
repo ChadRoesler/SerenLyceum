@@ -37,6 +37,17 @@ def login(configured_home: str = "") -> dict[str, Any]:
     return {"found": False, "where": None, "path": str(p)}
 
 
+def token(configured_home: str = "") -> str:
+    """The login itself, for asking Hugging Face a question. Never returned
+    by a route, never logged."""
+    if os.environ.get("HF_TOKEN"):
+        return os.environ["HF_TOKEN"].strip()
+    try:
+        return (hf_home(configured_home) / "token").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def save(token: str, configured_home: str = "") -> dict[str, Any]:
     token = (token or "").strip()
     if not _TOKEN.match(token):

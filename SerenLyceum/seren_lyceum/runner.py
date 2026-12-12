@@ -39,7 +39,7 @@ class Runner:
         rows = [r for r in self.jobs.list() if r["status"].get("state") in LIVE]
         busy: dict[str, int] = {}
         for r in rows:
-            if r["status"].get("state") in ("starting", "running"):
+            if r["status"].get("state") in ("starting", "running") and r.get("kind") != "fetch":
                 busy[r["backend"]] = busy.get(r["backend"], 0) + 1
         for r in sorted(rows, key=lambda r: r["created_at"] or 0):     # oldest first
             jid, state = r["id"], r["status"].get("state")
@@ -55,7 +55,8 @@ class Runner:
                     did.append(f"{jid}: stopped while queued")
                     continue
                 room = getattr(getattr(be, "local", None), "max_parallel", 1) if be.kind == "local" else 10_000
-                if busy.get(r["backend"], 0) >= room:
+                fetch = r.get("kind") == "fetch"      # a download takes no GPU: it doesn't wait behind a training
+                if not fetch and busy.get(r["backend"], 0) >= room:
                     continue
                 # "starting" is written BEFORE the fork: from the moment the
                 # trainer exists, status.json is its file and only its file
@@ -67,7 +68,8 @@ class Runner:
                     did.append(f"{jid}: failed to start")
                     continue
                 self.jobs.set_backend(jid, **info)
-                busy[r["backend"]] = busy.get(r["backend"], 0) + 1
+                if not fetch:
+                    busy[r["backend"]] = busy.get(r["backend"], 0) + 1
                 did.append(f"{jid}: started on {r['backend']}")
                 continue
             info = self.jobs.backend(jid)

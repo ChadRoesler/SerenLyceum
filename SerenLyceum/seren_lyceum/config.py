@@ -87,6 +87,12 @@ class LocalConfig:
     # pins its own transformers, so it cannot share `python`'s venv). Empty =
     # this box does not train voices.
     voice_python: str = ""
+    # the picture training environment (Wren, 9 Dec 2026): the python of an
+    # ostris/ai-toolkit venv with seren-lyceum beside it, and that checkout's
+    # folder (where run.py is). Image and video LoRAs train here, and the
+    # caption helper runs here. Empty = this box does not train pictures.
+    image_python: str = ""
+    ai_toolkit: str = ""
     llama_cpp: str = ""
     hf_home: str = ""                # Hugging Face's home (models, the login); empty = $HF_HOME
     label: str = ""                  # how the UI names this box ("the Spark")
@@ -101,6 +107,8 @@ class LocalConfig:
             par = 1
         return cls(python=str(d.get("python") or "").strip(),
                    voice_python=str(d.get("voice_python") or "").strip(),
+                   image_python=str(d.get("image_python") or "").strip(),
+                   ai_toolkit=str(d.get("ai_toolkit") or "").strip(),
                    llama_cpp=str(d.get("llama_cpp") or "").strip(),
                    hf_home=str(d.get("hf_home") or "").strip(),
                    label=str(d.get("label") or "").strip(),
@@ -159,6 +167,12 @@ class LyceumConfig:
     hippocampus: HippocampusLink = field(default_factory=HippocampusLink)
     # a person's own extras, the same shape as the built-ins (seren_lyceum.extras)
     extras: list[dict[str, Any]] = field(default_factory=list)
+    # picture models this house keeps on its own disk, offered beside the
+    # built-in suggestions (seren_lyceum.image: the same shape)
+    image_models: list[dict[str, Any]] = field(default_factory=list)
+    # vision models for the caption helper, beside the built-in ones (the page
+    # can add more without touching this: seren_lyceum.captioners)
+    captioners: list[dict[str, Any]] = field(default_factory=list)
     refresh_seconds: float = 2.0     # how often a running job's folder is re-read
 
     def cloud(self, name: str) -> Optional[CloudConfig]:
@@ -194,6 +208,10 @@ def load_config(path: Optional[str] = None) -> LyceumConfig:
         clouds=_clouds_from(data.get("clouds")),
         hippocampus=HippocampusLink.from_dict(data.get("hippocampus")),
         extras=[e for e in (data.get("extras") or []) if isinstance(e, dict)] if isinstance(data.get("extras"), list) else [],
+        image_models=[m for m in (data.get("image_models") or []) if isinstance(m, dict)]
+        if isinstance(data.get("image_models"), list) else [],
+        captioners=[c for c in (data.get("captioners") or []) if isinstance(c, dict)]
+        if isinstance(data.get("captioners"), list) else [],
         refresh_seconds=refresh if refresh > 0 else 2.0,
     )
     apply_env_overrides(cfg.server, prefix=ENV_PREFIX)

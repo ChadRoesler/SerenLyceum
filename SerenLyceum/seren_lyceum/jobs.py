@@ -87,7 +87,10 @@ class JobSpec:
     export: dict[str, Any] = field(default_factory=lambda: {"quant": "Q5_K_M"})
     notes: str = ""
     test_dataset: str = ""        # a dataset to test on instead of a random share held back
-    kind: str = "model"           # "model": a language model learns; "voice": a TTS model learns a voice
+    kind: str = "model"           # "model": a language model learns; "voice": a TTS model learns a voice;
+                                  # "image": a picture/video model learns a LoRA; "caption": the caption helper;
+                                  # "fetch": a model being downloaded (nothing learns)
+    arch: str = ""                # image: ai-toolkit's name for the model's family (krea2, flux, wan22_14b...)
     id: str = ""
     created_at: float = 0.0
 
@@ -96,6 +99,14 @@ class JobSpec:
         on top. Unknown keys in overrides are ignored, not passed through."""
         if self.kind == "voice":
             return self._resolve_voice(overrides)
+        if self.kind == "image":
+            return self._resolve_image(overrides)
+        if self.kind == "caption":
+            return self._resolve_caption(overrides)
+        if self.kind == "fetch":
+            self.params = {"bytes": int((overrides or {}).get("bytes") or 0)}
+            self.effort, self.export = "normal", {"kind": "model on this box"}
+            return self
         if self.effort not in EFFORT:
             raise ValueError(f"effort is one of {', '.join(EFFORT)}, not {self.effort!r}")
         level = {k: v for k, v in EFFORT[self.effort].items() if k != "say"}
@@ -132,6 +143,63 @@ class JobSpec:
         self.params, self.export = params, {"kind": "voice"}
         return self
 
+    def _resolve_image(self, overrides: Optional[dict[str, Any]]) -> "JobSpec":
+        """A picture LoRA's numbers (seren_lyceum.image): steps rather than
+        passes, a checkpoint and a sample grid every few hundred steps, and
+        what comes out is a .safetensors LoRA for ComfyUI, not a GGUF. The
+        model block for ai-toolkit rides in params["model"], resolved by the
+        service from the model list, so the run never needs the config."""
+        from .image import IMAGE_DEFAULTS, IMAGE_EFFORT, LORA_KINDS, VIDEO_EFFORT
+        video = (self.params or {}).get("modality") == "video"
+        table = VIDEO_EFFORT if video else IMAGE_EFFORT
+        if self.effort not in table:
+            raise ValueError(f"effort is one of {', '.join(table)}, not {self.effort!r}")
+        params = {**IMAGE_DEFAULTS, **{k: v for k, v in table[self.effort].items() if k != "say"},
+                  "modality": "video" if video else "image", "model": dict((self.params or {}).get("model") or {}),
+                  "use_on": str((self.params or {}).get("use_on") or "")}
+        for k, v in (overrides or {}).items():
+            if k not in params or k in ("model", "modality") or v is None or (v == "" and k != "trigger"):
+                continue
+            cur = params[k]
+            if isinstance(cur, bool):
+                params[k] = bool(v)
+            elif isinstance(cur, list):
+                params[k] = [x for x in (v if isinstance(v, list) else str(v).splitlines()) if str(x).strip()]
+            elif cur is None:          # quantize: the model's own default unless said
+                params[k] = v if isinstance(v, bool) else {"true": True, "false": False}.get(str(v).lower())
+            elif isinstance(cur, (int, float)):
+                params[k] = type(cur)(v)
+            else:
+                params[k] = str(v).strip()
+        if params["lora_kind"] not in LORA_KINDS:
+            raise ValueError(f"a picture LoRA is one of {', '.join(LORA_KINDS)}, not {params['lora_kind']!r}")
+        if not 0 < float(params["learning_rate"]) <= 1e-3:
+            raise ValueError("a LoRA's learning rate sits around 1e-4; above 1e-3 it burns the model")
+        if not 50 <= int(params["steps"]) <= 50_000:
+            raise ValueError("steps is between 50 and 50000")
+        if not 1 <= int(params["lora_rank"]) <= 256:
+            raise ValueError("the LoRA's rank is between 1 and 256 (16 or 32 is usual)")
+        params["trigger"] = re.sub(r"\s+", " ", str(params["trigger"] or "")).strip()[:48]
+        params["lora_alpha"] = params["lora_rank"]
+        self.params, self.export = params, {"kind": "lora"}
+        return self
+
+    def _resolve_caption(self, overrides: Optional[dict[str, Any]]) -> "JobSpec":
+        """The caption helper's numbers: which kind of LoRA the captions are
+        for, the trigger, and whether pictures that have a caption are left
+        alone (the default) or written again."""
+        from .image import CAPTION_DEFAULTS, LORA_KINDS
+        params = dict(CAPTION_DEFAULTS)
+        for k, v in (overrides or {}).items():
+            if k in params and v is not None:
+                cur = params[k]
+                params[k] = bool(v) if isinstance(cur, bool) else type(cur)(v) if isinstance(cur, (int, float)) \
+                    else str(v).strip()
+        if params["lora_kind"] not in LORA_KINDS:
+            raise ValueError(f"captions are for one of {', '.join(LORA_KINDS)}, not {params['lora_kind']!r}")
+        self.params, self.export, self.effort = params, {"kind": "captions"}, "normal"
+        return self
+
 
 class JobStore:
     """The jobs folder. Every read goes to disk: the trainer may have written
@@ -149,7 +217,7 @@ class JobStore:
             raise KeyError(job_id)
         return d
 
-    def create(self, spec: JobSpec, dataset_dir: Path, test_dir: Optional[Path] = None) -> str:
+    def create(self, spec: JobSpec, dataset_dir: Optional[Path], test_dir: Optional[Path] = None) -> str:
         """Make the folder: job.yaml, the data copied in, a queued status. The
         dataset's files are copied, not linked - a run must not change because
         someone replaced the dataset it was made from."""
@@ -158,12 +226,15 @@ class JobStore:
         (d / "data").mkdir(parents=True)
         (d / "out").mkdir()
         spec.id, spec.created_at = job_id, time.time()
-        shutil.copyfile(dataset_dir / "data.jsonl", d / "data" / "train.jsonl")
-        if (dataset_dir / "audio").is_dir():          # a voice dataset: the clips come too
+        if dataset_dir is not None:
+            shutil.copyfile(dataset_dir / "data.jsonl", d / "data" / "train.jsonl")
+        if dataset_dir is not None and (dataset_dir / "audio").is_dir():          # a voice dataset: the clips come too
             shutil.copytree(dataset_dir / "audio", d / "data" / "audio")
             for extra in ("ref.wav", "ref.txt"):
                 if (dataset_dir / extra).is_file():
                     shutil.copyfile(dataset_dir / extra, d / "data" / extra)
+        if dataset_dir is not None and (dataset_dir / "media").is_dir():          # a picture dataset: the images (or clips) come too
+            _copy_media(dataset_dir / "media", d / "data" / "media")
         if test_dir is not None:
             shutil.copyfile(test_dir / "data.jsonl", d / "data" / "test.jsonl")
         _write_yaml(d / "job.yaml", asdict(spec))
@@ -231,13 +302,27 @@ class JobStore:
                 spec, st = self.spec(d.name), self.status(d.name)
             except Exception:  # noqa: BLE001 - one broken folder must not hide the rest
                 continue
-            rows.append({"id": d.name, "name": spec.name, "base_model": spec.base_model, "dataset": spec.dataset,
+            rows.append({"id": d.name, "name": spec.name, "kind": spec.kind, "base_model": spec.base_model,
+                         "dataset": spec.dataset,
                          "backend": spec.backend, "effort": spec.effort, "created_at": spec.created_at,
                          "status": st})
         return rows
 
     def delete(self, job_id: str) -> None:
         shutil.rmtree(self.dir(job_id))
+
+
+def _copy_media(src: Path, dest: Path) -> None:
+    """A dataset's pictures into a run: hard links where the disk allows (a
+    video set is gigabytes, and a dataset's files are only ever replaced, never
+    written in place), copies where it doesn't."""
+    dest.mkdir(parents=True)
+    for p in src.iterdir():
+        if p.is_file():
+            try:
+                os.link(p, dest / p.name)
+            except OSError:
+                shutil.copyfile(p, dest / p.name)
 
 
 # ── small file helpers: atomic writes, tolerant reads ─────────────────────────

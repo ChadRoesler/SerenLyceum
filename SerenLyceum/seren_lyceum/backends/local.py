@@ -39,6 +39,8 @@ class LocalBackend:
         self._checked_at = 0.0
         self._vcheck: Optional[dict[str, Any]] = None
         self._vchecked_at = 0.0
+        self._icheck: Optional[dict[str, Any]] = None
+        self._ichecked_at = 0.0
         self._procs: dict[int, subprocess.Popen] = {}
         self.modules: list[str] = []      # what the extras need; the app sets it from the registry
 
@@ -84,9 +86,38 @@ class LocalBackend:
         self._vcheck, self._vchecked_at = rep, time.time()
         return rep
 
+    def check_image(self, fresh: bool = False) -> dict[str, Any]:
+        """The picture training environment's report (ai-toolkit, the GPU,
+        whether the caption helper can see)."""
+        if not self.local.image_python:
+            return {"ok": False, "why": "this box has no picture training environment (local.image_python is empty)"}
+        if not fresh and getattr(self, "_icheck", None) is not None and time.time() - self._ichecked_at < CHECK_TTL:
+            return self._icheck
+        try:
+            out = subprocess.run([self.local.image_python, "-m", "seren_lyceum.trainer.cli", "--check", "--image"],
+                                 capture_output=True, text=True, timeout=180, env=self._image_env())
+            rep = json.loads((out.stdout or "").strip().splitlines()[-1]) if out.stdout.strip() else None
+            if rep is None:
+                rep = {"ok": False, "why": (out.stderr or "the check printed nothing").strip()[-400:]}
+        except FileNotFoundError:
+            rep = {"ok": False, "why": f"the picture training environment is not there: {self.local.image_python}"}
+        except (subprocess.TimeoutExpired, ValueError, IndexError) as e:
+            rep = {"ok": False, "why": f"the picture check did not answer: {type(e).__name__}"}
+        self._icheck, self._ichecked_at = rep, time.time()
+        return rep
+
+    def _image_env(self) -> dict[str, str]:
+        env = {**os.environ}
+        if self.local.ai_toolkit:
+            env["SEREN_LYCEUM_AI_TOOLKIT"] = self.local.ai_toolkit
+        if self.local.hf_home:
+            env["HF_HOME"] = self.local.hf_home
+        return env
+
     def describe(self) -> dict[str, Any]:
         c = self.check()
         v = self.check_voice()
+        im = self.check_image()
         label = self.local.label or "this box"
         gpu = c.get("gpu")
         if c.get("ok") and gpu:
@@ -100,13 +131,22 @@ class LocalBackend:
                 "say": say, "check": c, "cost": "free", "parallel": self.local.max_parallel,
                 "voice": {"ready": bool(v.get("ok") and v.get("gpu")), "check": v,
                           "say": (f"Voices train here too: qwen-tts {v.get('qwen_tts')}, whisper to check what it says."
-                                  if v.get("ok") else f"No voice training here: {v.get('why')}")}}
+                                  if v.get("ok") else f"No voice training here: {v.get('why')}")},
+                "image": {"ready": bool(im.get("ok") and im.get("gpu")), "check": im,
+                          "captions": bool(im.get("ok") and im.get("captions")),
+                          "say": (f"Pictures train here too: image and video LoRAs through ai-toolkit"
+                                  f"{' (' + im['ai_toolkit_commit'] + ')' if im.get('ai_toolkit_commit') else ''}"
+                                  f"{', and the caption helper can see' if im.get('captions') else ''}."
+                                  if im.get("ok") else f"No picture training here: {im.get('why')}")}}
 
     # -- running ---------------------------------------------------------------
     def start(self, job_dir: Path, spec: Any) -> dict[str, Any]:
-        if not self.local.python:
+        kind = getattr(spec, "kind", "model")
+        if not self.local.python and kind not in ("image", "caption", "fetch"):
             raise RuntimeError("this box has no training environment (local.python)")
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        if self.local.ai_toolkit:
+            env["SEREN_LYCEUM_AI_TOOLKIT"] = self.local.ai_toolkit
         if self.local.llama_cpp:
             env["SEREN_LYCEUM_LLAMA_CPP"] = self.local.llama_cpp
         if self.local.hf_home:
@@ -119,10 +159,14 @@ class LocalBackend:
         else:
             kw["start_new_session"] = True
         python = self.local.python
-        if getattr(spec, "kind", "model") == "voice":
+        if kind == "voice":
             if not self.local.voice_python:
                 raise RuntimeError("this box has no voice training environment (local.voice_python)")
             python = self.local.voice_python
+        elif kind in ("image", "caption", "fetch"):
+            if not self.local.image_python:
+                raise RuntimeError("this box has no picture training environment (local.image_python)")
+            python = self.local.image_python
         p = subprocess.Popen([python, "-m", "seren_lyceum.trainer.cli", str(job_dir)], **kw)
         log.close()
         self._procs[p.pid] = p

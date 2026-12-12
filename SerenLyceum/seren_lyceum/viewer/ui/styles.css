@@ -300,3 +300,51 @@ table.exam tr.best td { background: rgba(124, 196, 138, 0.08); }
 .ex-take audio { width: 100%; height: 30px; }
 .ex-l { font-size: 12px; color: var(--muted); }
 .ex-h { font-size: 13px; }
+
+/* ── pictures (9 Dec 2026): the LoRA kind row, the sample grid, the captions ── */
+.pic-kind { margin-top: 14px; }
+.step-h.sub { font-size: 14px; margin-bottom: 8px; }
+.kind-say { margin: 10px 0 6px; padding: 9px 12px; border-radius: 10px; background: var(--accent-wash); font-size: 13px; line-height: 1.5; }
+.trig { display: flex; flex-direction: column; gap: 3px; }
+.trig input { min-width: 220px; }
+.warn.small { font-size: 12px; }
+.adv-grid label.wide, .adv-extras label.wide { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; }
+.adv-extras .prompts textarea { width: 100%; font: inherit; font-size: 13px; }
+.gscroll { overflow-x: auto; padding-bottom: 6px; }
+.pgrid { border-collapse: separate; border-spacing: 6px; }
+.pgrid th { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; text-align: center; }
+.pgrid th.gp { text-align: left; white-space: normal; max-width: 190px; min-width: 140px; line-height: 1.35; font-weight: 400; }
+.pgrid td { padding: 0; }
+.gcell { padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); cursor: zoom-in; display: block; overflow: hidden; }
+.gcell:hover { border-color: var(--accent); }
+.gimg { width: 132px; height: 176px; object-fit: cover; display: block; }
+.gempty { width: 132px; }
+.bigpic { text-align: center; }
+.bigpic img, .bigpic video { max-width: 100%; max-height: 72vh; border-radius: 10px; }
+.pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; margin: 10px 0; }
+.pic { display: flex; gap: 10px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.pic-img { flex: 0 0 118px; display: flex; flex-direction: column; gap: 4px; }
+.thumb { width: 118px; height: 150px; object-fit: cover; border-radius: 7px; background: var(--panel); }
+.thumb.broken, .gimg.broken { opacity: 0.25; }
+.pic-cap { font-size: 13px; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; }
+.pic-edit { flex: 1; font: inherit; font-size: 13px; line-height: 1.45; resize: vertical; background: var(--panel); color: var(--text);
+            border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.pic-edit.bare { border-color: rgba(242, 193, 78, 0.45); }
+.pic-edit.changed { border-color: var(--accent); }
+.caphelp { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2); }
+.caphelp summary { cursor: pointer; }
+.caphelp .adv-grid { margin: 10px 0 6px; }
+.caphelp label.check { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+
+/* a [hidden] row stays hidden even where a class says display: flex (the voice
+   walkthrough's test and quant rows showed through this too) */
+[hidden] { display: none !important; }
+
+/* the captioning models panel (10 Dec 2026) */
+.cap-more { margin-top: 10px; }
+.cap-models { display: grid; gap: 8px; margin-top: 8px; }
+.cm-rows { display: grid; gap: 6px; }
+.cm-row { display: flex; gap: 8px; align-items: center; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.cm-what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cm-add { display: flex; gap: 8px; }
+.cm-add input { flex: 1; min-width: 0; }

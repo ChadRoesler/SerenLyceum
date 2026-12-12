@@ -100,6 +100,58 @@ def check_voice() -> dict[str, Any]:
     return rep
 
 
+def check_image() -> dict[str, Any]:
+    """What the picture training environment has: torch and the GPU,
+    ai-toolkit's checkout (SEREN_LYCEUM_AI_TOOLKIT, where run.py is) and what
+    it imports, and whether the caption helper can see (transformers with
+    AutoModelForImageTextToText, Pillow; PyAV for clips)."""
+    import os
+    rep: dict[str, Any] = {"python": sys.version.split()[0], "missing": []}
+    if os.environ.get("SEREN_LYCEUM_FAKE_TRAIN") == "1":
+        return {**rep, "ok": True, "fake": True, "gpu": "a pretend GPU (SEREN_LYCEUM_FAKE_TRAIN=1)",
+                "ai_toolkit": "fake", "captions": True,
+                "vision_types": ["llava", "qwen3_vl", "gemma3", "florence2", "smolvlm"]}
+    try:
+        import torch
+        rep["torch"] = torch.__version__
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            rep["gpu"], rep["gpu_memory_gb"] = props.name, round(props.total_memory / 2**30)
+    except Exception as e:  # noqa: BLE001
+        rep["missing"].append(f"torch ({type(e).__name__})")
+    aitk = Path(os.environ.get("SEREN_LYCEUM_AI_TOOLKIT") or "")
+    if (aitk / "run.py").is_file():
+        rep["ai_toolkit"] = str(aitk)
+        try:
+            import subprocess
+            rep["ai_toolkit_commit"] = subprocess.run(["git", "-C", str(aitk), "log", "-1", "--format=%h %cs"],
+                                                      capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        rep["missing"].append(f"ai-toolkit (no run.py at {aitk or 'local.ai_toolkit, which is empty'})")
+    for mod in ("diffusers", "transformers", "safetensors", "yaml"):
+        v = _module_version(mod)
+        if v is None:
+            rep["missing"].append({"yaml": "pyyaml"}.get(mod, mod))
+        rep[mod] = v
+    try:
+        from transformers import AutoModelForImageTextToText  # noqa: F401
+        import PIL  # noqa: F401
+        rep["captions"] = True
+        # the families of seeing models this transformers can load: what an
+        # added captioner is checked against before it is downloaded
+        from transformers.models.auto.modeling_auto import MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES
+        rep["vision_types"] = sorted(MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES)
+    except Exception as e:  # noqa: BLE001
+        rep["captions"], rep["captions_why"] = False, f"{type(e).__name__}: {e}"[:200]
+    rep["video_frames"] = _module_version("av") is not None
+    rep["ok"] = not rep["missing"]
+    if not rep["ok"]:
+        rep["why"] = "missing in the picture training environment: " + ", ".join(rep["missing"])
+    return rep
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="seren-lyceum-train",
                                 description="Train one SerenLyceum job from its directory.")
@@ -107,9 +159,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--check", action="store_true", help="report what this environment can do, as JSON")
     p.add_argument("--modules", default=None, help="with --check: the modules to look for, comma-separated")
     p.add_argument("--voice", action="store_true", help="with --check: the voice training environment")
+    p.add_argument("--image", action="store_true", help="with --check: the picture training environment")
     a = p.parse_args(argv)
     if a.check and a.voice:
         print(json.dumps(check_voice()))
+        sys.exit(0)
+    if a.check and a.image:
+        print(json.dumps(check_image()))
         sys.exit(0)
     if a.check:
         print(json.dumps(check([m for m in a.modules.split(",") if m] if a.modules is not None else None)))
@@ -121,6 +177,15 @@ def main(argv: list[str] | None = None) -> None:
     if spec.get("kind") == "voice":
         from .voice_qwen import run_voice_job
         sys.exit(run_voice_job(Path(a.job_dir)))
+    if spec.get("kind") == "image":
+        from .image_aitk import run_image_job
+        sys.exit(run_image_job(Path(a.job_dir)))
+    if spec.get("kind") == "caption":
+        from .caption import run_caption_job
+        sys.exit(run_caption_job(Path(a.job_dir)))
+    if spec.get("kind") == "fetch":
+        from .fetch import run_fetch_job
+        sys.exit(run_fetch_job(Path(a.job_dir)))
     from .run import run_job
     sys.exit(run_job(Path(a.job_dir)))
 
