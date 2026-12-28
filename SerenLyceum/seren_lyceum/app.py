@@ -95,6 +95,8 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
         for be in app.state.backends.values():
             if hasattr(be, "modules"):
                 be.modules = app.state.extras.modules()
+            if hasattr(be, "warm"):
+                be.warm()                      # the box is looked at now, not by the first page
         app.state.runner = Runner(app.state.jobs, app.state.backends, cfg.refresh_seconds)
         app.state.runner.start()
         log.info(f"[seren-lyceum] ready on {cfg.server.host}:{cfg.server.port}; keeping things in {root}")
@@ -514,8 +516,11 @@ def create_app(config: Optional[LyceumConfig] = None) -> FastAPI:
 
     # -- jobs -------------------------------------------------------------------
     @app.get("/api/jobs")
-    async def jobs(request: Request):
-        return {"jobs": request.app.state.jobs.list()}
+    async def jobs(request: Request, limit: int = 0, offset: int = 0):
+        """The trainings, newest first, with how many there are in all
+        (`total`). `limit` and `offset` take a page; with neither, all of them."""
+        j = request.app.state.jobs
+        return {"jobs": j.list(limit=max(0, limit), offset=max(0, offset)), "total": j.count()}
 
     @app.post("/api/jobs")
     async def start_job(request: Request, body: dict[str, Any] = Body(...)):

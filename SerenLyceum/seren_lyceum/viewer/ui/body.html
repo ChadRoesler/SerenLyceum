@@ -2,9 +2,11 @@
 
 <!-- TRAININGS: the list on the left, the chosen one on the right. -->
 <section class="view active" id="trainings">
-    <div class="split">
-        <aside class="job-list" id="jobList"><div class="empty">Loading…</div></aside>
+    <div class="split is-loading">
+        <aside class="job-list scroll-well" id="jobList"><div class="skel"></div><div class="skel"></div><div class="skel"></div></aside>
         <div class="job-detail" id="jobDetail">
+            <div class="loading-say"><span class="spin" aria-hidden="true"></span> Loading your trainings…
+                <div class="muted small">If the box is in the middle of one, this can take a few seconds.</div></div>
             <div class="welcome">
                 <div class="pithos" aria-hidden="true"></div>
                 <h2>Nothing's training yet.</h2>
@@ -109,7 +111,7 @@
 <!-- DATASETS -->
 <section class="view" id="datasets">
     <div class="split">
-        <aside class="job-list">
+        <aside class="job-list scroll-well">
             <details class="imp" id="impBox">
                 <summary>Import a dataset</summary>
                 <div class="add-form">
@@ -131,7 +133,7 @@
                     001.png + 001.txt; missing captions are fine, the caption helper can write them.</span></div>
                 <div id="imFound"></div>
             </details>
-            <div class="ds-list" id="dsList"><div class="empty">Loading…</div></div>
+            <div class="ds-list" id="dsList"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
         </aside>
         <div class="job-detail" id="dsDetail"><div class="empty">Pick a dataset to see what's in it.</div></div>
     </div>

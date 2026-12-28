@@ -293,11 +293,23 @@ class JobStore:
     def stop_requested(self, job_id: str) -> bool:
         return (self.dir(job_id) / "STOP").exists()
 
-    def list(self) -> list[dict[str, Any]]:
+    def _dirs(self) -> list[Path]:
+        """Every training's folder, newest first (a training's id starts with when it was made)."""
+        return [d for d in sorted(self.root.iterdir(), reverse=True) if d.is_dir() and (d / "job.yaml").is_file()]
+
+    def count(self) -> int:
+        return len(self._dirs())
+
+    def list(self, limit: int = 0, offset: int = 0) -> list[dict[str, Any]]:
+        """The trainings, newest first: all of them, or `limit` from `offset`.
+        A page reads only its own trainings' files (28 Dec 2026): the viewer
+        asks every two seconds while it is open, and a list of every training
+        ever made was read whole each time."""
+        dirs = self._dirs()
+        if limit and limit > 0:
+            dirs = dirs[max(0, int(offset)): max(0, int(offset)) + int(limit)]
         rows = []
-        for d in sorted(self.root.iterdir(), reverse=True):
-            if not d.is_dir() or not (d / "job.yaml").is_file():
-                continue
+        for d in dirs:
             try:
                 spec, st = self.spec(d.name), self.status(d.name)
             except Exception:  # noqa: BLE001 - one broken folder must not hide the rest

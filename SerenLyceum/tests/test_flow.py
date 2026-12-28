@@ -106,3 +106,23 @@ def test_effort_resolves_to_numbers_a_person_can_see():
 def test_the_viewer_is_served(client):
     r = client.get("/viewer")
     assert r.status_code == 200 and "Lyceum" in r.text
+
+
+def test_the_trainings_come_a_page_at_a_time_with_how_many_there_are(quiet_client):
+    """The viewer asks for its list every two seconds; a list of every training
+    ever made was read whole each time, and drawn as a card each (28 Dec 2026)."""
+    import time as _t
+    client = quiet_client
+    _dataset(client)
+    made = []
+    for i in range(4):
+        made.append(_job(client, name=f"run {i}"))
+        _t.sleep(1.05)                                       # an id starts with the second it was made in
+    newest_first = made[::-1]
+    everything = client.get("/api/jobs").json()
+    assert everything["total"] == 4 and [j["id"] for j in everything["jobs"]] == newest_first, "with no page asked for: all of them"
+    page = client.get("/api/jobs", params={"limit": 2}).json()
+    assert page["total"] == 4 and [j["id"] for j in page["jobs"]] == newest_first[:2]
+    nxt = client.get("/api/jobs", params={"limit": 2, "offset": 2}).json()
+    assert [j["id"] for j in nxt["jobs"]] == newest_first[2:]
+    assert client.get("/api/jobs", params={"limit": 2, "offset": 9}).json() == {"jobs": [], "total": 4}

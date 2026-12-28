@@ -5,7 +5,10 @@
 // has a plain name, and a running training says what it is doing in words.
 
 const L = { overview: null, jobs: [], datasets: [], sel: null, selDs: null, pick: {}, poll: null,
-            job: null, imported: {}, modal: null };
+            job: null, imported: {}, modal: null,
+            shown: 12, total: 0, dsShown: 12,   // how many rows each list shows; "Show more" adds a page
+            busy: 0, busyTimer: null, ov: null };
+const LIST_PAGE = 12;
 const $ = (id) => document.getElementById(id);
 const STAGE_SAY = { prepare: "Reading your data", download: "Getting the model", train: "Learning",
                     evaluate: "Testing itself", export: "Saving the result" };
@@ -36,11 +39,35 @@ async function call(path, opts = {}) {
                                   opts.headers || {});
     const tok = getToken();
     if (tok) headers["Authorization"] = "Bearer " + tok;
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
-    const ct = res.headers.get("content-type") || "";
-    const body = ct.includes("application/json") ? await res.json().catch(() => ({})) : await res.text();
-    if (!res.ok) throw new Error((body && body.detail) || `${res.status} ${res.statusText}`);
-    return body;
+    waiting(+1, opts.quiet);
+    try {
+        const res = await fetch(path, Object.assign({}, opts, { headers }));
+        const ct = res.headers.get("content-type") || "";
+        const body = ct.includes("application/json") ? await res.json().catch(() => ({})) : await res.text();
+        if (!res.ok) throw new Error((body && body.detail) || `${res.status} ${res.statusText}`);
+        return body;
+    } finally { waiting(-1, opts.quiet); }
+}
+
+// A page that is waiting says so (28 Dec 2026). A refresh in the middle of a
+// training used to sit on "Nothing's training yet." for as long as the box
+// took to answer, with nothing moving. Any call that has been out for a third
+// of a second lights the strip along the top; the heartbeat's own calls are
+// quiet, or it would never go out.
+function waiting(by, quiet) {
+    if (quiet) return;
+    L.busy = Math.max(0, L.busy + by);
+    if (L.busy && !L.busyTimer) L.busyTimer = setTimeout(() => { L.busyTimer = null; if (L.busy) document.body.classList.add("waiting"); }, 300);
+    if (!L.busy) { clearTimeout(L.busyTimer); L.busyTimer = null; document.body.classList.remove("waiting"); }
+}
+
+// The overview is asked for once and shared: the list of trainings does not
+// wait for it, and whatever does need it (the stages, where a training ran)
+// waits for the same asking.
+function overview() {
+    if (L.overview) return Promise.resolve(L.overview);
+    if (!L.ov) L.ov = loadOverview().finally(() => { L.ov = null; });
+    return L.ov;
 }
 
 function ago(ts) {
@@ -198,10 +225,18 @@ async function recheck(name) {
 
 // ── trainings ────────────────────────────────────────────────────────────────
 async function loadJobs() {
-    L.jobs = (await call("/api/jobs")).jobs;
+    const d = await call(`/api/jobs?limit=${L.shown}`);
+    L.jobs = d.jobs;
+    L.total = d.total ?? d.jobs.length;
+    document.querySelector("#trainings .split").classList.remove("is-loading");
     renderJobList();
     if (!L.sel && L.jobs.length) selectJob(L.jobs[0].id);
     else if (L.sel) loadJob(L.sel);
+}
+
+async function moreJobs() {
+    L.shown += LIST_PAGE;
+    try { await loadJobs(); } catch (e) { err(e.message); }
 }
 
 function stateChip(st) {
@@ -226,27 +261,53 @@ function renderJobList() {
     const el = $("jobList");
     el.parentElement.classList.toggle("solo", !L.jobs.length);
     if (!L.jobs.length) { el.innerHTML = ""; return; }
-    el.innerHTML = L.jobs.map(j => {
+    // A table, not a stack of cards: one line a training (its name, when, how
+    // it stands). The line under it (what it learned from, on which model) and
+    // its bar open for the one chosen and for any still running.
+    const left = Math.max(0, L.total - L.jobs.length);
+    // the column scrolls by itself: a redraw leaves it where the reader had it
+    keepingScroll(el, () => { el.innerHTML = L.jobs.map(j => {
         const st = j.status || {};
+        const live = LIVE.includes(st.state);
         const pct = Math.round(jobProgress(st) * 100);
-        return `<button class="job-row ${L.sel === j.id ? "sel" : ""}" onclick="selectJob('${j.id}')">
-            <div class="jr-top"><span class="jr-name">${escapeHtml(j.name)}</span>${stateChip(st)}</div>
-            <div class="jr-sub">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.kind === "fetch" ? "a download" : j.dataset)} · ${ago(j.created_at)}</div>
-            <div class="bar"><i style="width:${pct}%"></i></div>
+        return `<button class="job-row ${L.sel === j.id ? "sel" : ""} ${live ? "live" : ""}" onclick="selectJob('${j.id}')">
+            <div class="jr-top"><span class="jr-name" title="${escapeHtml(j.name)}">${escapeHtml(j.name)}</span><span class="jr-when">${ago(j.created_at)}</span>${stateChip(st)}</div>
+            <div class="jr-sub">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.kind === "fetch" ? "a download" : j.dataset)}</div>
+            ${live ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ""}
         </button>`;
-    }).join("");
+    }).join("") + (left ? `<button class="btn ghost more" onclick="moreJobs()">Show ${Math.min(LIST_PAGE, left)} more <span class="muted">· ${L.jobs.length} of ${L.total}</span></button>` : ""); });
+    fitWells();
 }
 
+// A list that scrolls by itself is as tall as the window left under it: all of
+// it while the column is pinned, less while the header is still on the page
+// above it. Kept as the page scrolls and the window changes; a well on a tab
+// that is not showing is left alone until it is drawn.
+function fitWells() {
+    document.querySelectorAll(".scroll-well").forEach(el => {
+        if (!el.offsetParent) return;
+        const top = Math.max(12, el.getBoundingClientRect().top);
+        el.style.setProperty("--well-h", Math.max(160, window.innerHeight - top - 12) + "px");
+    });
+}
+document.addEventListener("scroll", e => { if (!(e.target.classList && e.target.classList.contains("scroll-well"))) fitWells(); },
+                          { passive: true, capture: true });
+window.addEventListener("resize", fitWells);
+
 function selectJob(id) {
+    const other = L.sel !== id;
     L.sel = id;
     renderJobList();
+    if (other) $("jobDetail").classList.add("busy");      // the one on show is not the one asked for, until it arrives
     loadJob(id);
 }
 
-async function loadJob(id) {
+async function loadJob(id, quiet = false) {
     let j;
-    try { j = await call(`/api/jobs/${id}`); } catch (e) { if (L.sel === id) L.sel = null; return; }
+    try { [j] = await Promise.all([call(`/api/jobs/${id}`, { quiet }), overview()]); }
+    catch (e) { if (L.sel === id) { L.sel = null; $("jobDetail").classList.remove("busy"); } return; }
     if (L.sel !== id) return;
+    $("jobDetail").classList.remove("busy");
     renderJob(j);
 }
 
@@ -899,13 +960,22 @@ async function importConfig(file) {
 // ── datasets ─────────────────────────────────────────────────────────────────
 async function loadDatasets() {
     L.datasets = (await call("/api/datasets")).datasets;
-    const el = $("dsList");
-    el.innerHTML = L.datasets.length ? L.datasets.map(d => `<button class="job-row ${L.selDs === d.id ? "sel" : ""}" data-ds="${d.id}" onclick="showDataset('${d.id}')">
-        <div class="jr-top"><span class="jr-name">${escapeHtml(d.name)}</span>${d.use === "questions" ? `<span class="chip q">questions</span>`
-            : isPictures(d) ? `<span class="chip q">${d.use === "video" ? "clips" : "pictures"}</span>` : d.use === "voice" ? `<span class="chip q">voice</span>` : ""}</div>
-        <div class="jr-sub">${num(d.rows)} ${d.use === "questions" ? "to test with" : `${unitOf(d)} to learn from`}${isPictures(d) && d.uncaptioned ? ` · ${num(d.uncaptioned)} need a caption` : ""} · ${ago(d.added_at)}</div></button>`).join("")
-        : `<div class="empty">No datasets yet. Import one above.</div>`;
+    renderDatasetList();
     if (L.selDs) showDataset(L.selDs);
+}
+
+function renderDatasetList() {
+    const el = $("dsList");
+    // the one chosen is always among the rows, however far down the list it sits
+    const rows = L.datasets.filter((d, i) => i < L.dsShown || d.id === L.selDs);
+    const left = L.datasets.length - rows.length;
+    keepingScroll(el.closest(".scroll-well"), () => { el.innerHTML = L.datasets.length ? rows.map(d => `<button class="job-row ${L.selDs === d.id ? "sel" : ""}" data-ds="${d.id}" onclick="showDataset('${d.id}')">
+        <div class="jr-top"><span class="jr-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span><span class="jr-when">${ago(d.added_at)}</span>${d.use === "questions" ? `<span class="chip q">questions</span>`
+            : isPictures(d) ? `<span class="chip q">${d.use === "video" ? "clips" : "pictures"}</span>` : d.use === "voice" ? `<span class="chip q">voice</span>` : ""}</div>
+        <div class="jr-sub">${num(d.rows)} ${d.use === "questions" ? "to test with" : `${unitOf(d)} to learn from`}${isPictures(d) && d.uncaptioned ? ` · ${num(d.uncaptioned)} need a caption` : ""}</div></button>`).join("")
+        + (left > 0 ? `<button class="btn ghost more" onclick="L.dsShown += LIST_PAGE; renderDatasetList()">Show ${Math.min(LIST_PAGE, left)} more <span class="muted">· ${rows.length} of ${L.datasets.length}</span></button>` : "")
+        : `<div class="empty">No datasets yet. Import one above.</div>`; });
+    fitWells();
 }
 
 function rowHtml(s, clip = 1200) {
@@ -915,9 +985,12 @@ function rowHtml(s, clip = 1200) {
 }
 
 async function showDataset(id) {
+    const other = L.selDs !== id;
     L.selDs = id;
+    document.querySelectorAll("#dsList .job-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === id));
+    if (other) $("dsDetail").classList.add("busy");
     let r;
-    try { r = await call(`/api/datasets/${id}`); } catch (e) { err(e.message); return; }
+    try { r = await call(`/api/datasets/${id}`); } catch (e) { err(e.message); return; } finally { $("dsDetail").classList.remove("busy"); }
     const d = r.dataset;
     if (isPictures(d)) return showPictureDataset(d);
     $("dsDetail").innerHTML = `<div class="jd-head"><div><h2>${escapeHtml(d.name)}</h2>
@@ -963,8 +1036,8 @@ async function switchTab(tab) {
     showTab(tab);
     err("");
     try {
-        if (!L.overview) await loadOverview();
-        if (tab === "trainings") await loadJobs();
+        if (tab === "trainings") { const ov = overview(); await loadJobs(); await ov; }
+        else await overview();
         if (tab === "new") await loadNew();
         if (tab === "datasets") await loadDatasets();
         if (tab === "box") { await loadOverview(); renderBox(); }
@@ -981,19 +1054,20 @@ const beatKey = jobs => Object.fromEntries(jobs.map(j => [j.id, `${j.status.stat
 function heartbeat() {
     if (L.poll) L.poll();
     L.poll = watch(
-        () => document.getElementById("trainings").classList.contains("active") && "/api/jobs",
+        () => document.getElementById("trainings").classList.contains("active") && `/api/jobs?limit=${L.shown}`,
         2000,
         () => renderJobList(),
         {
-            fetch: call,   // ours says what the service said, not just the status line
+            fetch: (path, opts) => call(path, Object.assign({ quiet: true }, opts || {})),   // ours says what the service said; and a beat is not "loading"
             signature: d => JSON.stringify(beatKey(d.jobs)),
             each: d => {
                 const was = beatKey(L.jobs);
                 L.jobs = d.jobs;
+                L.total = d.total ?? d.jobs.length;
                 const now = beatKey(L.jobs);
                 const j = L.sel && L.jobs.find(x => x.id === L.sel);
                 // a live one every beat; a finished one once more, the beat it changed
-                if (j && (LIVE.includes(j.status.state) || now[j.id] !== was[j.id])) loadJob(L.sel);
+                if (j && (LIVE.includes(j.status.state) || now[j.id] !== was[j.id])) loadJob(L.sel, true);
                 $("count-running").textContent = L.jobs.filter(j => LIVE.includes(j.status.state)).length || "";
             },
         });
@@ -1003,7 +1077,8 @@ function reload() { L.overview = null; boot(); }
 
 async function boot() {
     try {
-        await loadOverview();
+        // the tab asks for what it needs: the list of trainings comes first
+        // and does not wait for the box's overview (switchTab)
         const active = document.querySelector(".view.active");
         await switchTab(active ? active.id : "trainings");
     } catch (e) {
