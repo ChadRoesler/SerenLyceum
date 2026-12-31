@@ -24,8 +24,11 @@ dependencies = [
     "httpx>=0.27.0",
     "python-multipart>=0.0.9",
     # The shared Seren core: token resolution, config/version helpers, the auth
-    # middleware, the exposure check, the viewer baseplate.
-    "seren-meninges>=6.2.0,<7",
+    # middleware, the exposure check, the viewer baseplate. 7.0.0: the pieces
+    # (ui-pill, ui-lamp, ui-bar, ui-steps, ui-well...) the viewer is drawn with;
+    # on an older shell the page has no pills, bars or list. 7.0.1: a ui-row
+    # with a line under it, which the two lists are made of.
+    "seren-meninges>=7.0.1,<8",
     # Shared request logging.
     "seren-sinew>=5.3.0,<6",  # 5.3.0: request ids carried to the next hop (request_id_hooks / request_id_scope), seren_sinew.atomic
 ]

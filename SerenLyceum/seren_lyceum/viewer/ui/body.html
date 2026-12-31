@@ -2,10 +2,12 @@
 
 <!-- TRAININGS: the list on the left, the chosen one on the right. -->
 <section class="view active" id="trainings">
-    <div class="split is-loading">
-        <aside class="job-list scroll-well" id="jobList"><div class="skel"></div><div class="skel"></div><div class="skel"></div></aside>
+    <div class="ui-split is-loading">
+        <aside class="lyc-side"><div class="ui-well"><header>Trainings <span class="n" id="jobCount"></span></header>
+            <div class="rows ui-scroll fit" id="jobList"><div class="ui-skel"></div><div class="ui-skel"></div><div class="ui-skel"></div></div>
+            <footer id="jobMore"></footer></div></aside>
         <div class="job-detail" id="jobDetail">
-            <div class="loading-say"><span class="spin" aria-hidden="true"></span> Loading your trainings…
+            <div class="loading-say"><span class="ui-spin" aria-hidden="true"></span> Loading your trainings…
                 <div class="muted small">If the box is in the middle of one, this can take a few seconds.</div></div>
             <div class="welcome">
                 <div class="pithos" aria-hidden="true"></div>
@@ -110,8 +112,8 @@
 
 <!-- DATASETS -->
 <section class="view" id="datasets">
-    <div class="split">
-        <aside class="job-list scroll-well">
+    <div class="ui-split">
+        <aside class="lyc-side">
             <details class="imp" id="impBox">
                 <summary>Import a dataset</summary>
                 <div class="add-form">
@@ -133,15 +135,17 @@
                     001.png + 001.txt; missing captions are fine, the caption helper can write them.</span></div>
                 <div id="imFound"></div>
             </details>
-            <div class="ds-list" id="dsList"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>
+            <div class="ui-well"><header>Datasets <span class="n" id="dsCount"></span></header>
+                <div class="rows ui-scroll fit" id="dsList"><div class="ui-skel"></div><div class="ui-skel"></div><div class="ui-skel"></div></div>
+                <footer id="dsMore"></footer></div>
         </aside>
-        <div class="job-detail" id="dsDetail"><div class="empty">Pick a dataset to see what's in it.</div></div>
+        <div class="job-detail" id="dsDetail"><div class="ui-empty">Pick a dataset to see what's in it.</div></div>
     </div>
 </section>
 
 <!-- THIS BOX -->
 <section class="view" id="box">
-    <div class="box-grid" id="boxGrid"><div class="empty">Asking this box what it has…</div></div>
+    <div class="box-grid" id="boxGrid"><div class="ui-empty"><span class="ui-spin" aria-hidden="true"></span>Asking this box what it has…</div></div>
 </section>
 
 <!-- The one modal: the whole dataset, all the sample answers, the big graph. -->

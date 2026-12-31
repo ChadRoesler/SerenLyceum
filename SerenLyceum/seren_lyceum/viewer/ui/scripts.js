@@ -31,7 +31,7 @@ const ADV_TEXT = new Set(["speaker"]);
 function pickedDs() { return L.datasets.find(d => d.id === L.pick.data); }
 function voiceMode() { const d = pickedDs(); return !!(d && d.use === "voice"); }
 
-function err(msg) { $("globalErr").innerHTML = msg ? `<div class="err">⚠ ${escapeHtml(msg)}</div>` : ""; }
+function err(msg) { $("globalErr").innerHTML = msg ? `<div class="ui-banner m-bad">${escapeHtml(msg)}</div>` : ""; }
 
 // The shell's api() says "400 Bad Request"; this one says what the service said.
 async function call(path, opts = {}) {
@@ -157,8 +157,8 @@ function extrasCard() {
         <ul class="xlist">${xs.map(e => `<li class="${e.available === false ? "not" : "has"}">
             <input type="checkbox" data-extra="${escapeHtml(e.id)}" ${e.on ? "checked" : ""} title="offer it in New training" />
             <div><b>${escapeHtml(e.name)}</b>
-                <span class="chip">${e.available === false ? "not on this box" : e.version ? escapeHtml(e.version) : e.available ? "always there" : "not checked"}</span>
-                ${e.builtin ? "" : `<span class="chip q">yours</span>`}
+                <span class="ui-pill">${e.available === false ? "not on this box" : e.version ? escapeHtml(e.version) : e.available ? "always there" : "not checked"}</span>
+                ${e.builtin ? "" : `<span class="ui-pill">yours</span>`}
                 <div class="muted small">${escapeHtml(e.say || "")}</div>
                 ${e.available === false && e.install ? `<div class="muted small">To get it: ${escapeHtml(e.install)}, into the training environment, then Check again.</div>` : ""}
             </div></li>`).join("")}</ul>
@@ -167,8 +167,8 @@ function extrasCard() {
 
 function loginCard() {
     const h = L.overview.hf_login || {};
-    return `<div class="box-card ${h.found ? "ok" : "off"}">
-        <div class="bc-h"><span class="dot"></span>Hugging Face login</div>
+    return `<div class="box-card">
+        <div class="bc-h"><i class="ui-lamp ${h.found ? "m-ok" : "m-idle"}"></i>Hugging Face login</div>
         <p>${h.found ? `Found: ${escapeHtml(h.where)}. Models that need a login (Llama, Gemma) will use it.`
             : `None on this box. Most models don't need one; Llama and Gemma do, from an account that has accepted
                the model's licence. If node setup was given one it would be here already.`}</p>
@@ -204,10 +204,10 @@ function renderBox() {
             ["Python", c.python || "-"], ["torch", c.torch || "missing"], ["transformers", c.transformers || "missing"],
             ["peft", c.peft || "missing"], ["trl", c.trl || "missing"],
         ] : [["Cost", b.cost || "-"]];
-        return `<div class="box-card ${b.ready ? "ok" : "off"}">
-            <div class="bc-h"><span class="dot"></span>${escapeHtml(b.label)}
-              <span class="chip">${b.kind === "local" ? "this box" : "cloud"}</span>
-              ${b.coming ? `<span class="chip soon">coming next</span>` : ""}</div>
+        return `<div class="box-card">
+            <div class="bc-h"><i class="ui-lamp ${b.ready ? "m-ok" : "m-idle"}"></i>${escapeHtml(b.label)}
+              <span class="ui-pill">${b.kind === "local" ? "this box" : "cloud"}</span>
+              ${b.coming ? `<span class="ui-pill m-info">coming next</span>` : ""}</div>
             <p>${escapeHtml(b.say)}</p>
             <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(String(v))}</dd>`).join("")}</dl>
             ${b.kind === "local" ? `<button class="btn" onclick="recheck('${b.name}')">Check again</button>` : ""}
@@ -217,7 +217,7 @@ function renderBox() {
 }
 
 async function recheck(name) {
-    $("boxGrid").innerHTML = `<div class="empty">Asking again…</div>`;
+    $("boxGrid").innerHTML = `<div class="ui-empty">Asking again…</div>`;
     await call(`/api/backends/${name}/check`, { method: "POST" });
     await loadOverview();
     renderBox();
@@ -228,7 +228,7 @@ async function loadJobs() {
     const d = await call(`/api/jobs?limit=${L.shown}`);
     L.jobs = d.jobs;
     L.total = d.total ?? d.jobs.length;
-    document.querySelector("#trainings .split").classList.remove("is-loading");
+    document.querySelector("#trainings .ui-split").classList.remove("is-loading");
     renderJobList();
     if (!L.sel && L.jobs.length) selectJob(L.jobs[0].id);
     else if (L.sel) loadJob(L.sel);
@@ -239,9 +239,17 @@ async function moreJobs() {
     try { await loadJobs(); } catch (e) { err(e.message); }
 }
 
-function stateChip(st) {
-    const s = (st || {}).state || "queued";
-    return `<span class="state ${s}">${escapeHtml(STATE_SAY[s] || s)}</span>`;
+// How a training stands, as the shell's pill (Meninges 7): the meaning picks the
+// colour, and one still going carries a lamp that pulses.
+const STATE_MEANS = { running: "m-hot", starting: "m-hot", done: "m-ok", failed: "m-bad" };
+// In the list a pill has 300 px to share with the training's name, and in mono
+// "stopped with a problem" left room for "qwen3-1-7..." (30 Dec 2026, Chad:
+// say "problem" there, "with the full phrase in the detail"). No hover title
+// carries the long one: the detail beside the list says it in full.
+const STATE_SHORT = { queued: "waiting", failed: "problem" };
+function stateChip(st, short) {
+    const s = (st || {}).state || "queued", full = STATE_SAY[s] || s;
+    return `<span class="ui-pill ${STATE_MEANS[s] || ""}">${LIVE.includes(s) ? `<i class="ui-lamp live"></i>` : ""}${escapeHtml(short ? (STATE_SHORT[s] || full) : full)}</span>`;
 }
 
 function jobProgress(st) {
@@ -259,7 +267,7 @@ function jobProgress(st) {
 
 function renderJobList() {
     const el = $("jobList");
-    el.parentElement.classList.toggle("solo", !L.jobs.length);
+    el.closest(".ui-split").classList.toggle("solo", !L.jobs.length);
     if (!L.jobs.length) { el.innerHTML = ""; return; }
     // A table, not a stack of cards: one line a training (its name, when, how
     // it stands). The line under it (what it learned from, on which model) and
@@ -270,29 +278,17 @@ function renderJobList() {
         const st = j.status || {};
         const live = LIVE.includes(st.state);
         const pct = Math.round(jobProgress(st) * 100);
-        return `<button class="job-row ${L.sel === j.id ? "sel" : ""} ${live ? "live" : ""}" onclick="selectJob('${j.id}')">
-            <div class="jr-top"><span class="jr-name" title="${escapeHtml(j.name)}">${escapeHtml(j.name)}</span><span class="jr-when">${ago(j.created_at)}</span>${stateChip(st)}</div>
-            <div class="jr-sub">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.kind === "fetch" ? "a download" : j.dataset)}</div>
-            ${live ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ""}
+        return `<button class="ui-row picks ${L.sel === j.id ? "sel" : ""} ${live ? "live" : ""}" onclick="selectJob('${j.id}')">
+            <span class="title" title="${escapeHtml(j.name)}">${escapeHtml(j.name)}</span><span class="when">${ago(j.created_at)}</span>${stateChip(st, true)}
+            <span class="under quiet">${escapeHtml(j.base_model.split("/").pop())} · ${escapeHtml(j.kind === "fetch" ? "a download" : j.dataset)}</span>
+            ${live ? `<span class="ui-bar under quiet"><i style="width:${pct}%"></i></span>` : ""}
         </button>`;
-    }).join("") + (left ? `<button class="btn ghost more" onclick="moreJobs()">Show ${Math.min(LIST_PAGE, left)} more <span class="muted">· ${L.jobs.length} of ${L.total}</span></button>` : ""); });
-    fitWells();
+    }).join(""); });
+    // the well's head counts them, and Show more sits under the rows, outside the scroll
+    $("jobCount").textContent = left ? `${L.jobs.length} of ${L.total}` : `${L.total}`;
+    $("jobMore").innerHTML = left ? `<button class="btn small ghost" onclick="moreJobs()">Show ${Math.min(LIST_PAGE, left)} more</button>` : "";
+    uiFit();
 }
-
-// A list that scrolls by itself is as tall as the window left under it: all of
-// it while the column is pinned, less while the header is still on the page
-// above it. Kept as the page scrolls and the window changes; a well on a tab
-// that is not showing is left alone until it is drawn.
-function fitWells() {
-    document.querySelectorAll(".scroll-well").forEach(el => {
-        if (!el.offsetParent) return;
-        const top = Math.max(12, el.getBoundingClientRect().top);
-        el.style.setProperty("--well-h", Math.max(160, window.innerHeight - top - 12) + "px");
-    });
-}
-document.addEventListener("scroll", e => { if (!(e.target.classList && e.target.classList.contains("scroll-well"))) fitWells(); },
-                          { passive: true, capture: true });
-window.addEventListener("resize", fitWells);
 
 function selectJob(id) {
     const other = L.sel !== id;
@@ -359,9 +355,9 @@ function bigChart() {
 function stageTrack(st) {
     const si = st.state === "done" ? 5 : (st.stage_index ?? -1);
     const failed = st.state === "failed" || st.state === "stopped";
-    return `<ol class="stages">${L.overview.stages.map((s, i) => {
+    return `<ol class="ui-steps">${L.overview.stages.map((s, i) => {
         const cls = i < si ? "past" : i === si ? (failed ? "bad" : "now") : "";
-        return `<li class="${cls}"><span class="sd"></span>${STAGE_SAY[s] || s}</li>`;
+        return `<li class="${cls}"><i></i>${STAGE_SAY[s] || s}</li>`;
     }).join("")}</ol>`;
 }
 
@@ -430,9 +426,9 @@ function renderJob(j) {
             </div>
         </div>
         ${stageTrack(st)}
-        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        <div class="now-say ${st.state}">${escapeHtml(line)}</div>
         ${st.warning ? `<div class="warnbox">${escapeHtml(st.warning)}</div>` : ""}
-        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="ui-bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
         <div class="two">
             <div class="panel clickable" onclick="bigChart()" title="Make it bigger">${lossChart(j.metrics || [])}
                 <span class="zoom" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/>
@@ -492,7 +488,7 @@ function examHtml(j, passes, isOpen) {
     const best = trained.slice().sort((a, b) => a.wer - b.wer || a.ranOn - b.ranOn || String(b.tag).localeCompare(String(a.tag)))[0];
     const before = passes.find(x => x.tag === "before"), last = passes[passes.length - 1];
     const table = `<table class="exam"><tr><th>Read by</th><th>Words wrong</th><th>Ran on</th><th>Speed</th></tr>
-        ${passes.map(x => `<tr class="${x === best ? "best" : ""}"><td>${escapeHtml(x.label)}${x === best ? ` <span class="chip rec">best</span>` : ""}</td>
+        ${passes.map(x => `<tr class="${x === best ? "best" : ""}"><td>${escapeHtml(x.label)}${x === best ? ` <span class="ui-pill m-hot">best</span>` : ""}</td>
             <td>${pct(x.wer)}</td><td>${x.ranOn ? `<span class="warn">${x.ranOn} of ${x.rows.length}</span>` : "none"}</td>
             <td>${x.speed ? `${x.speed.toFixed(2)}x real time` : "-"}</td></tr>`).join("")}</table>
         <div class="muted small">"Words wrong" is what Whisper heard against the line (lower is better). "Ran on" means it didn't stop by itself.
@@ -577,9 +573,9 @@ function renderVoiceJob(j) {
             </div>
         </div>
         ${stageTrack(st)}
-        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        <div class="now-say ${st.state}">${escapeHtml(line)}</div>
         ${st.warning ? `<div class="warnbox">${escapeHtml(st.warning)}</div>` : ""}
-        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="ui-bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
         <div class="two">
             <div class="panel clickable" onclick="bigChart()" title="Make it bigger">${lossChart(j.metrics || [])}
                 <span class="zoom" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/>
@@ -738,7 +734,7 @@ function renderNew() {
     const ds = learn.find(d => d.id === L.pick.data);
     $("pickData").innerHTML = (learn.length ? learn.map(d => card("data", d.id, escapeHtml(d.name),
         `${num(d.rows)} ${unitOf(d)} · ${escapeHtml(d.shape_say || "")}` + (d.note ? `<br><span class="c-note">${escapeHtml(d.note)}</span>` : ""))).join("")
-        : `<div class="empty">No datasets yet - add one below.</div>`) +
+        : `<div class="ui-empty">No datasets yet - add one below.</div>`) +
         (ds ? `<div class="peek-row"><button class="btn ghost small-btn" onclick="readDataset('${ds.id}')">Preview ${escapeHtml(ds.name)}</button></div>` : "");
     if (!learn.length) $("addDataBox").open = true;
     // the questions it is tested on: a question set (added as "questions to
@@ -785,7 +781,7 @@ function renderNew() {
 
     // the recommended way out leads; the rest wait in a list
     const rec = o.recommended_quant || "Q5_K_M";
-    $("quantMain").innerHTML = card("quant", rec, `${rec} <span class="chip rec">recommended</span>`, escapeHtml(o.quants[rec] || ""));
+    $("quantMain").innerHTML = card("quant", rec, `${rec} <span class="ui-pill m-hot">recommended</span>`, escapeHtml(o.quants[rec] || ""));
     const sel = $("quantOther");
     const others = Object.keys(o.quants).filter(k => k !== rec);
     if (sel.options.length !== others.length + 1) {
@@ -812,14 +808,14 @@ function useChanged(p) {
 async function addVoiceDataset(p, name, note) {
     const f = $(p + "File").files[0], path = $(p + "Path").value.trim();
     const need = [!name && "a name", !f && !path && "a zip or a folder", !note && "a description"].filter(Boolean);
-    if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
+    if (need.length) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Give it ${need.join(", ")}.</div>`; return; }
     const fd = new FormData();
     fd.append("name", name); fd.append("note", note);
     if (f) fd.append("file", f); else fd.append("path", path);
     $(p + "Found").innerHTML = `<div class="muted">Reading the clips…</div>`;
     let body;
     try { body = await call("/api/datasets/voice", { method: "POST", body: fd }); }
-    catch (e) { $(p + "Found").innerHTML = `<div class="err">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
+    catch (e) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
     const d = body.dataset;
     $(p + "Found").innerHTML = foundReport(d);
     L.pick.data = d.id;
@@ -832,13 +828,13 @@ async function addDataset(p = "ds") {
     if (use === "voice") return addVoiceDataset(p, name, note);
     if (use === "pictures") return addPictureDataset(p, name, note);
     const need = [!name && "a name", !f && "a file", !note && "a description"].filter(Boolean);
-    if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
+    if (need.length) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Give it ${need.join(", ")}.</div>`; return; }
     const fd = new FormData();
     fd.append("name", name); fd.append("note", note); fd.append("use", use); fd.append("file", f);
     $(p + "Found").innerHTML = `<div class="muted">Reading it…</div>`;
     let body;
     try { body = await call("/api/datasets", { method: "POST", body: fd }); }
-    catch (e) { $(p + "Found").innerHTML = `<div class="err">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
+    catch (e) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
     const d = body.dataset;
     $(p + "Found").innerHTML = foundReport(d);
     if (use === "questions") L.pick.test = d.id; else L.pick.data = d.id;
@@ -859,7 +855,7 @@ async function fromHippocampus() {
         await loadOverview();
         await loadNew();
     } catch (e) {
-        $("dsFound").innerHTML = `<div class="err">Couldn't get them: ${escapeHtml(e.message)}</div>`;
+        $("dsFound").innerHTML = `<div class="ui-banner m-bad">Couldn't get them: ${escapeHtml(e.message)}</div>`;
     } finally { if ($("hipBtn")) $("hipBtn").disabled = false; }
 }
 
@@ -969,13 +965,14 @@ function renderDatasetList() {
     // the one chosen is always among the rows, however far down the list it sits
     const rows = L.datasets.filter((d, i) => i < L.dsShown || d.id === L.selDs);
     const left = L.datasets.length - rows.length;
-    keepingScroll(el.closest(".scroll-well"), () => { el.innerHTML = L.datasets.length ? rows.map(d => `<button class="job-row ${L.selDs === d.id ? "sel" : ""}" data-ds="${d.id}" onclick="showDataset('${d.id}')">
-        <div class="jr-top"><span class="jr-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span><span class="jr-when">${ago(d.added_at)}</span>${d.use === "questions" ? `<span class="chip q">questions</span>`
-            : isPictures(d) ? `<span class="chip q">${d.use === "video" ? "clips" : "pictures"}</span>` : d.use === "voice" ? `<span class="chip q">voice</span>` : ""}</div>
-        <div class="jr-sub">${num(d.rows)} ${d.use === "questions" ? "to test with" : `${unitOf(d)} to learn from`}${isPictures(d) && d.uncaptioned ? ` · ${num(d.uncaptioned)} need a caption` : ""}</div></button>`).join("")
-        + (left > 0 ? `<button class="btn ghost more" onclick="L.dsShown += LIST_PAGE; renderDatasetList()">Show ${Math.min(LIST_PAGE, left)} more <span class="muted">· ${rows.length} of ${L.datasets.length}</span></button>` : "")
-        : `<div class="empty">No datasets yet. Import one above.</div>`; });
-    fitWells();
+    keepingScroll(el, () => { el.innerHTML = L.datasets.length ? rows.map(d => `<button class="ui-row picks ${L.selDs === d.id ? "sel" : ""}" data-ds="${d.id}" onclick="showDataset('${d.id}')">
+        <span class="title" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span><span class="when">${ago(d.added_at)}</span>${d.use === "questions" ? `<span class="ui-pill">questions</span>`
+            : isPictures(d) ? `<span class="ui-pill">${d.use === "video" ? "clips" : "pictures"}</span>` : d.use === "voice" ? `<span class="ui-pill">voice</span>` : ""}
+        <span class="under quiet">${num(d.rows)} ${d.use === "questions" ? "to test with" : `${unitOf(d)} to learn from`}${isPictures(d) && d.uncaptioned ? ` · ${num(d.uncaptioned)} need a caption` : ""}</span></button>`).join("")
+        : `<div class="ui-empty">No datasets yet. Import one above.</div>`; });
+    $("dsCount").textContent = left > 0 ? `${rows.length} of ${L.datasets.length}` : `${L.datasets.length}`;
+    $("dsMore").innerHTML = left > 0 ? `<button class="btn small ghost" onclick="L.dsShown += LIST_PAGE; renderDatasetList()">Show ${Math.min(LIST_PAGE, left)} more</button>` : "";
+    uiFit();
 }
 
 function rowHtml(s, clip = 1200) {
@@ -987,7 +984,7 @@ function rowHtml(s, clip = 1200) {
 async function showDataset(id) {
     const other = L.selDs !== id;
     L.selDs = id;
-    document.querySelectorAll("#dsList .job-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === id));
+    document.querySelectorAll("#dsList .ui-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === id));
     if (other) $("dsDetail").classList.add("busy");
     let r;
     try { r = await call(`/api/datasets/${id}`); } catch (e) { err(e.message); return; } finally { $("dsDetail").classList.remove("busy"); }
@@ -1002,7 +999,7 @@ async function showDataset(id) {
         ${foundReport(d)}
         <h3>A few examples</h3>
         ${r.sample.map(s => rowHtml(s)).join("")}`;
-    document.querySelectorAll("#dsList .job-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === id));
+    document.querySelectorAll("#dsList .ui-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === id));
 }
 
 // The whole dataset, a page at a time, in the modal.
@@ -1026,7 +1023,7 @@ async function dropDataset(id) {
     if (!confirm("Delete this dataset? Trainings that already used it keep their own copy.")) return;
     try { await call(`/api/datasets/${id}`, { method: "DELETE" }); } catch (e) { err(e.message); return; }
     L.selDs = null;
-    $("dsDetail").innerHTML = `<div class="empty">Pick a dataset to see what's in it.</div>`;
+    $("dsDetail").innerHTML = `<div class="ui-empty">Pick a dataset to see what's in it.</div>`;
     loadDatasets();
     loadOverview();
 }
@@ -1155,14 +1152,14 @@ function pictureReport(d) {
 async function addPictureDataset(p, name, note) {
     const f = $(p + "File").files[0], path = $(p + "Path").value.trim();
     const need = [!name && "a name", !f && !path && "a zip or a folder"].filter(Boolean);
-    if (need.length) { $(p + "Found").innerHTML = `<div class="err">Give it ${need.join(", ")}.</div>`; return; }
+    if (need.length) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Give it ${need.join(", ")}.</div>`; return; }
     const fd = new FormData();
     fd.append("name", name); fd.append("note", note);
     if (f) fd.append("file", f); else fd.append("path", path);
     $(p + "Found").innerHTML = `<div class="muted">Reading the pictures…</div>`;
     let body;
     try { body = await call("/api/datasets/images", { method: "POST", body: fd }); }
-    catch (e) { $(p + "Found").innerHTML = `<div class="err">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
+    catch (e) { $(p + "Found").innerHTML = `<div class="ui-banner m-bad">Couldn't use it: ${escapeHtml(e.message)}</div>`; return; }
     const d = body.dataset;
     $(p + "Found").innerHTML = pictureReport(d);
     L.pick.data = d.id;
@@ -1195,7 +1192,7 @@ function renderNewPictures(ds) {
         <span class="muted small">a LoRA (.safetensors) for ComfyUI, a checkpoint every ${num(collectAdvancedPictures({}).save_every || im.defaults.save_every)} steps, and the sample grid to pick one by eye</span>`;
     const models = im.models.filter(m => m.modality === (video ? "video" : "image"));
     if (L.pick.model && !models.some(m => m.id === L.pick.model)) delete L.pick.model;
-    $("pickModel").innerHTML = models.map(m => card("model", m.id, `${escapeHtml(m.name)} ${m.house ? `<span class="chip rec">on this box</span>` : ""}`,
+    $("pickModel").innerHTML = models.map(m => card("model", m.id, `${escapeHtml(m.name)} ${m.house ? `<span class="ui-pill m-hot">on this box</span>` : ""}`,
         escapeHtml(m.say || ""), (m.fits === false ? `<span class="warn">may not fit here (~${m.need_gb} GB)</span>` : m.fits ? `<span class="fits">fits here</span>` : "") +
         (m.gated ? `<span class="${o.hf_login.found ? "fits" : "warn"}">${o.hf_login.found ? "gated: accept its licence on Hugging Face" : "gated: needs a login"}</span>` : ""))).join("");
     $("modelOther").placeholder = "owner/model-name, or a file on this box (say its family in Advanced)";
@@ -1322,9 +1319,9 @@ function renderImageJob(j) {
             </div>
         </div>
         ${stageTrack(st)}
-        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        <div class="now-say ${st.state}">${escapeHtml(line)}</div>
         ${st.warning ? `<div class="warnbox">${escapeHtml(st.warning)}</div>` : ""}
-        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="ui-bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
         <div class="two">
             <div class="panel clickable" onclick="bigChart()" title="Make it bigger">${lossChart(j.metrics || [])}
                 <span class="zoom" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/>
@@ -1397,9 +1394,9 @@ function renderCaptionJob(j) {
             </div>
         </div>
         ${stageTrack(st)}
-        <div class="now ${st.state}">${escapeHtml(line)}</div>
+        <div class="now-say ${st.state}">${escapeHtml(line)}</div>
         <div id="capUsed">${used}</div>
-        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="ui-bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
         <dl class="facts"><dt>Looked with</dt><dd>${escapeHtml(sp.base_model)}</dd><dt>For</dt><dd>${escapeHtml(sp.dataset)} · ${escapeHtml((kinds[p.lora_kind] || {}).name || p.lora_kind || "")}${p.trigger ? ` · trigger ${escapeHtml(p.trigger)}` : ""}</dd>
             <dt>Which</dt><dd>${p.overwrite ? "every picture, written again" : "only the ones with no caption"}</dd></dl>
         <div id="capList" data-sig="${sig}" class="pics">${caps.map(c => `<div class="pic"><div class="pic-img">${thumb(mediaUrl(sp.dataset, c.media), "thumb", c.media.endsWith(".mp4"))}</div>
@@ -1465,7 +1462,7 @@ async function showPictureDataset(d, offset = 0) {
             <textarea class="pic-edit ${x.caption ? "" : "bare"}" data-media="${escapeHtml(x.media)}" rows="5" placeholder="no caption yet"
                 oninput="$('capSave').disabled = false; this.classList.toggle('changed', this.value !== L.picRows[this.dataset.media])">${escapeHtml(x.caption || "")}</textarea></div>`).join("")}</div>
         ${pager}`;
-    document.querySelectorAll("#dsList .job-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === d.id));
+    document.querySelectorAll("#dsList .ui-row").forEach(b => b.classList.toggle("sel", b.dataset.ds === d.id));
     hydrateImgs($("dsPics"));
     watchFetches();
 }
@@ -1506,8 +1503,8 @@ function captionerOptions() {
 function captionerRows() {
     return captioners().map(c => {
         const f = c.fetching;
-        const where = c.on_box ? `<span class="chip rec">on this box</span>`
-            : f ? `<span class="chip soon">downloading${f.total_bytes ? ` ${Math.round(100 * (f.got_bytes || 0) / f.total_bytes)}%` : ""}</span>` : `<span class="chip">not here yet</span>`;
+        const where = c.on_box ? `<span class="ui-pill m-hot">on this box</span>`
+            : f ? `<span class="ui-pill m-info">downloading${f.total_bytes ? ` ${Math.round(100 * (f.got_bytes || 0) / f.total_bytes)}%` : ""}</span>` : `<span class="ui-pill">not here yet</span>`;
         return `<div class="cm-row"><div class="cm-what"><div><b>${escapeHtml(c.name)}</b> ${where}</div>
             <div class="muted small">${escapeHtml(c.id)}${c.gb ? ` · ${c.gb} GB` : ""}${c.say ? ` · ${escapeHtml(c.say)}` : ""}</div></div>
             ${!c.on_box && !f ? `<button class="btn ghost small-btn" data-id="${escapeHtml(c.id)}" onclick="getCaptioner(this)">Download</button>` : ""}
@@ -1525,7 +1522,7 @@ function captionersHtml() {
 }
 function captionersCard() {
     const ok = ((L.overview.backends || []).find(b => b.name === "local") || {}).image || {};
-    return ok.captions ? `<div class="box-card ok"><div class="bc-h"><span class="dot"></span>Captioning models</div>
+    return ok.captions ? `<div class="box-card"><div class="bc-h"><i class="ui-lamp m-ok"></i>Captioning models</div>
         <p>What the caption helper looks at pictures with.</p><div class="cap-models">${captionersHtml()}</div></div>` : "";
 }
 // the lists and the picker, in place: what's typed in a box stays typed
@@ -1554,7 +1551,7 @@ async function checkCaptioner(el) {
     said.innerHTML = `<div class="muted">Asking about it…</div>`;
     let r;
     try { r = await call("/api/captioners/check", { method: "POST", body: JSON.stringify({ id }) }); }
-    catch (e) { said.innerHTML = `<div class="err">${escapeHtml(e.message)}</div>`; return; }
+    catch (e) { said.innerHTML = `<div class="ui-banner m-bad">${escapeHtml(e.message)}</div>`; return; }
     if (!r.ok) { said.innerHTML = `<div class="warnbox"><b>${escapeHtml(r.id)}</b> won't work: ${escapeHtml(r.why)}.</div>`; return; }
     const have = captioners().find(c => c.id === r.id);
     if (have) { said.innerHTML = `<div class="found"><b>${escapeHtml(r.id)}</b> is already on the list.</div>`; return; }
@@ -1572,7 +1569,7 @@ async function addCaptioner(el) {
         said.innerHTML = `<div class="found"><b>${escapeHtml(r.captioner.name)}</b> is on the list${r.job ? ", and on its way: the download is under Trainings too" : ""}.</div>`;
         await refreshCaptioners();
         if ($("chModel")) $("chModel").value = r.captioner.id;
-    } catch (e) { said.innerHTML = `<div class="err">${escapeHtml(e.message)}</div>`; }
+    } catch (e) { said.innerHTML = `<div class="ui-banner m-bad">${escapeHtml(e.message)}</div>`; }
 }
 async function getCaptioner(el) {
     el.disabled = true;
@@ -1590,11 +1587,11 @@ function renderFetchJob(j) {
     L.job = j;
     host.innerHTML = `
         <div class="jd-head"><div><h2>${escapeHtml(sp.name)}</h2><div class="muted small">${escapeHtml(j.id)} · a download</div></div>
-            <div class="jd-actions">${st.state === "running" ? `<span class="state running">downloading</span>` : stateChip(st)}
+            <div class="jd-actions">${st.state === "running" ? `<span class="ui-pill m-hot"><i class="ui-lamp live"></i>downloading</span>` : stateChip(st)}
                 ${live ? `<button class="btn danger" onclick="stopJob('${j.id}')" ${j.stop_requested ? "disabled" : ""}>${j.stop_requested ? "Stopping…" : "Stop"}</button>`
                        : `<button class="btn ghost" onclick="forgetJob('${j.id}')">Forget</button>`}</div></div>
-        <div class="now ${st.state}">${escapeHtml(st.message || "")}</div>
-        <div class="bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
+        <div class="now-say ${st.state}">${escapeHtml(st.message || "")}</div>
+        <div class="ui-bar big"><i style="width:${Math.round(jobProgress(st) * 100)}%"></i></div>
         <dl class="facts"><dt>Model</dt><dd>${escapeHtml(sp.base_model)}</dd><dt>For</dt><dd>the caption helper</dd>
             ${st.total_bytes ? `<dt>Size</dt><dd>${human(st.total_bytes)}</dd>` : ""}</dl>
         <details class="logbox" ${open ? "open" : ""}><summary>The log</summary><pre>${logHtml(j.log || [])}</pre></details>`;

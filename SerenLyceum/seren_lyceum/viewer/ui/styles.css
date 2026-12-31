@@ -26,80 +26,47 @@ a { color: var(--clay-hi); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
-.empty { color: var(--muted); padding: 24px; text-align: center; }
-.err { background: rgba(255, 138, 122, 0.08); border: 1px solid rgba(255, 138, 122, 0.4); color: var(--bad);
-       border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
 .tab-count { color: var(--accent); font-weight: 600; margin-left: 4px; }
 .tab-count:empty { display: none; }
 
-/* the buttons and fields were born here and live in the shell now
-   (seren_meninges tokens.css, 24 Oct 2026: "lets use that style across the board") */
-.chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted);
-        border: 1px solid var(--line); margin-left: 6px; }
-.chip.soon { color: var(--gold); border-color: rgba(242, 193, 78, 0.4); }
+/* WHAT THE SHELL DRAWS NOW (Meninges 7, 30 Dec 2026). The buttons and fields
+   were born here and went to the shell on 24 Oct; the pill, the lamp, the bar
+   and the steps, the loading rows and spinner, the empty state, the error
+   banner, and the list in its well went on 30 Dec, after Chad's review of all
+   fourteen viewers picked the Lyceum's for most of them. So there is no
+   .chip, .state, .dot, .bar, .stages, .skel, .spin, .empty, .err, .split or
+   .scroll-well or .job-row here any more: the markup says ui-pill, ui-lamp,
+   ui-bar, ui-steps, ui-skel, ui-spin, ui-empty, ui-banner, ui-split, ui-well,
+   ui-scroll and ui-row, and what is left below is where the Lyceum PUTS them. */
 
-/* -- the split: list left, detail right ----------------------------------- */
-.split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }
-.split.solo { grid-template-columns: minmax(0, 1fr); }
-.split.solo .job-list { display: none; }
+/* -- the list beside its detail --------------------------------------------- */
+/* The column is pinned beside the detail; the rows scroll inside the well and
+   are never taller than the window left under them (ui-scroll fit; the shell's
+   uiFit() keeps --well-h), less the Show more pinned under them. */
+.lyc-side { position: sticky; top: 12px; min-width: 0; display: grid; gap: 10px; align-content: start; }
+.lyc-side .rows.ui-scroll.fit { max-height: calc(var(--well-h, 100vh) - 52px); }
+.ui-split.solo { grid-template-columns: minmax(0, 1fr); }
+.ui-split.solo > .lyc-side { display: none; }
 /* The lists are tables, not stacks of cards (28 Dec 2026): one line a row -
    its name, when, how it stands. The line under it and its bar open for the
    row that is chosen and for a training still running; the rest stay one
-   line, so a long history is a short column. */
-.job-list { display: grid; gap: 0; position: sticky; top: 12px; min-width: 0; }
-.ds-list { display: grid; gap: 0; }
-/* A list that scrolls by itself (28 Dec 2026, Chad). The column was pinned
-   beside the detail but as tall as its rows, so after "Show more" its bottom
-   could only be reached by scrolling the page past the whole training and its
-   recipe. Now it is never taller than the window left under it (--well-h,
-   which fitWells() in scripts.js keeps), it scrolls inside that, and the wheel
-   at its end does not start moving the page. Written as its own class and not
-   as part of .job-list on purpose: every viewer has a long list beside a
-   detail, and this is the piece that belongs in the Meninges shell once the
-   look of it is settled there. */
-.scroll-well { max-height: var(--well-h, calc(100vh - 24px)); overflow-y: auto; overscroll-behavior: contain;
-               align-content: start; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.scroll-well:hover { scrollbar-color: var(--faint) transparent; }
-.job-row { text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
-           padding: 7px 8px; color: var(--text); font: inherit; cursor: pointer; min-width: 0; width: 100%; }
-.job-row:first-child { border-top: 1px solid var(--line); }
-.job-row:hover { background: var(--panel); }
-.job-row.sel { background: var(--panel); box-shadow: 3px 0 0 var(--accent) inset; }
-.jr-top { display: flex; align-items: center; gap: 8px; }
-.jr-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; font-size: 13.5px; }
-.job-row:not(.sel) .jr-name { font-weight: 500; }
-.jr-when { color: var(--faint); font-size: 11px; white-space: nowrap; flex: 0 0 auto; }
-.jr-sub { color: var(--muted); font-size: 12px; margin: 3px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.job-row:not(.sel):not(.live) .jr-sub { display: none; }
-.job-row .bar { margin: 5px 0 2px; }
-.btn.more { width: 100%; margin-top: 8px; justify-content: center; }
+   line, so a long history is a short column. Since Meninges 7.0.1 the row is
+   the shell's ui-row, which took the second line (.under.quiet) from here. */
+.ui-row .ui-bar.under { margin: 3px 0 2px; }
 
 /* waiting, said: a strip along the top while a call is out, rows that pulse
-   where a list will be, and the pane that is not yet the one asked for */
+   where a list will be (the shell's ui-skel), and the pane that is not yet
+   the one asked for */
 body.waiting::before { content: ""; position: fixed; left: 0; top: 0; height: 3px; width: 30%; z-index: 999;
                        background: linear-gradient(90deg, transparent, var(--accent), transparent);
                        animation: lyc-slide 1.1s linear infinite; }
 @keyframes lyc-slide { from { transform: translateX(-100%); } to { transform: translateX(440%); } }
-.skel { height: 30px; border-bottom: 1px solid var(--line); background: linear-gradient(90deg, transparent, var(--panel), transparent);
-        background-size: 200% 100%; animation: lyc-pulse 1.3s ease-in-out infinite; }
-@keyframes lyc-pulse { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .loading-say { display: none; color: var(--muted); padding: 40px 24px; text-align: center; }
-.split.is-loading .loading-say { display: block; }
-.split.is-loading .welcome { display: none; }
-.spin { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--line); border-top-color: var(--accent);
-        border-radius: 50%; vertical-align: -2px; margin-right: 6px; animation: lyc-spin 0.8s linear infinite; }
-@keyframes lyc-spin { to { transform: rotate(360deg); } }
+.ui-split.is-loading .loading-say { display: block; }
+.ui-split.is-loading .welcome { display: none; }
 .job-detail.busy { opacity: 0.45; transition: opacity 0.15s ease 0.2s; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { body.waiting::before, .skel, .spin { animation: none; } }
-.bar { height: 5px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-dim), var(--accent)); border-radius: 999px;
-         transition: width 0.6s ease; }
-.bar.big { height: 8px; margin: 10px 0 18px; }
-
-.state { font-size: 11px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--line); color: var(--muted); }
-.state.running, .state.starting { color: var(--clay-hi); border-color: var(--accent-dim); background: var(--accent-wash); }
-.state.done { color: var(--good); border-color: rgba(143, 209, 158, 0.4); }
-.state.failed { color: var(--bad); border-color: rgba(255, 138, 122, 0.4); }
+@media (prefers-reduced-motion: reduce) { body.waiting::before, .ui-skel, .ui-spin, .ui-lamp.live { animation: none; } }
+.job-detail .ui-bar.big { margin: 10px 0 18px; }
 
 .job-detail { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-height: 420px; }
 .jd-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
@@ -107,18 +74,12 @@ body.waiting::before { content: ""; position: fixed; left: 0; top: 0; height: 3p
 .jd-actions { display: flex; gap: 8px; align-items: center; }
 .job-detail h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 22px 0 8px; }
 
-.stages { display: flex; list-style: none; padding: 0; margin: 18px 0 8px; gap: 4px; }
-.stages li { flex: 1; font-size: 12px; color: var(--faint); display: flex; flex-direction: column; gap: 6px; }
-.stages .sd { height: 4px; border-radius: 999px; background: var(--panel-2); }
-.stages li.past { color: var(--muted); }
-.stages li.past .sd { background: var(--accent-dim); }
-.stages li.now { color: var(--clay-hi); font-weight: 600; }
-.stages li.now .sd { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-.stages li.bad { color: var(--bad); }
-.stages li.bad .sd { background: var(--bad); }
-.now { font-size: 15px; margin-top: 10px; }
-.now.failed { color: var(--bad); }
-.now.done { color: var(--good); }
+.job-detail .ui-steps { margin: 18px 0 8px; }
+/* what it is doing right now, in words. Was .now, which is also the name of
+   the step a job is on: the step picked up this line's size and its margin. */
+.now-say { font-size: 15px; margin-top: 10px; }
+.now-say.failed { color: var(--bad); }
+.now-say.done { color: var(--good); }
 .warnbox { margin-top: 8px; padding: 8px 12px; border-radius: 9px; background: rgba(242, 193, 78, 0.08);
            border: 1px solid rgba(242, 193, 78, 0.35); color: var(--gold); font-size: 13px; }
 
@@ -225,9 +186,7 @@ body.waiting::before { content: ""; position: fixed; left: 0; top: 0; height: 3p
 .box-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
 .box-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
 .box-card p { color: var(--muted); line-height: 1.5; }
-.bc-h { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 6px; }
-.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); display: inline-block; margin-right: 4px; }
-.box-card.ok .dot { background: var(--good); box-shadow: 0 0 8px var(--good); }
+.bc-h { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .box-card dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; margin: 0 0 12px; }
 .box-card dt { color: var(--faint); }
 .box-card dd { margin: 0; }
@@ -244,9 +203,7 @@ body.waiting::before { content: ""; position: fixed; left: 0; top: 0; height: 3p
 .imp .add-form { flex-direction: column; }
 .imp .add-form input, .imp .add-form select { min-width: 0; width: 100%; }
 .imp .add-go { flex-direction: column; align-items: stretch; }
-.ds-list { display: grid; gap: 8px; }
 .add-form select { min-width: 200px; }
-.chip.q { color: var(--gold); border-color: rgba(242, 193, 78, 0.4); }
 .xlist { list-style: none; padding: 0; margin: 4px 0 10px; display: grid; gap: 8px; }
 .xlist li { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; background: var(--bg-2);
             border-radius: 10px; padding: 9px 12px; }
@@ -286,7 +243,6 @@ details.says > summary h3 { margin: 0 !important; }
 .quant-other { display: grid; gap: 6px; min-width: 0; }
 .quant-other select { width: 100%; min-width: 0; }
 .quant-other select.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-.chip.rec { color: var(--clay-hi); border-color: var(--accent-dim); background: var(--accent-wash); }
 .adv-extras { display: grid; gap: 10px; margin-top: 14px; }
 .ex-h { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .ex { display: grid; gap: 4px; font-size: 12.5px; max-width: 520px; }
@@ -324,9 +280,9 @@ body.modal-open { overflow: hidden; }
 @media (max-width: 860px) {
     .quant-row { grid-template-columns: 1fr; }
     .lx-modal { padding: 8px; }
-    .split, .two { grid-template-columns: 1fr; }
-    .job-list { position: static; }
-    .scroll-well { max-height: 46vh; }   /* stacked over the detail: half the window, and it still scrolls by itself */
+    .two { grid-template-columns: 1fr; }
+    .lyc-side { position: static; }
+    .lyc-side .rows.ui-scroll.fit { max-height: 46vh; }   /* stacked over the detail: half the window, and it still scrolls by itself */
     .cards.three { grid-template-columns: 1fr; }
     .go { flex-direction: column; align-items: stretch; }
 }
